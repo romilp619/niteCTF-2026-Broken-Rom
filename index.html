@@ -1,0 +1,954 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Broken Rom · niteCTF 2026 write-up</title>
+<meta name="description" content="Step-by-step reverse engineering write-up of Broken Rom (niteCTF 2026): repairing a corrupted custom-VM ROM by turning its surviving nibble-parity integrity data into a leak, brute-forcing 2^41 masks, and recovering the flag.">
+<meta name="author" content="R0W8L (Romil Patel) · KernelKittens">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><rect width=%22100%22 height=%22100%22 rx=%2222%22 fill=%22%23080b0b%22/><path d=%22M25 26h30c13 0 21 7 21 19 0 9-5 15-13 18l16 13H62L49 65h-8v11H25zm16 13v13h13c5 0 8-2 8-7s-3-6-8-6z%22 fill=%22%23c7ff41%22/></svg>">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Broken Rom · niteCTF 2026 write-up">
+<meta property="og:description" content="Repairing a corrupted ROM by turning its own integrity check against the corruptor.">
+<meta property="og:image" content="screenshots/step_00_attack_path_overview.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@500;600;700&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&display=swap">
+<style>
+:root{--paper:#F4F7F9;--surface:#fff;--surface-2:#E6EDF2;--ink:#0D1723;--ink-2:#36475A;--muted:#67798C;--rule:#D2DDE6;
+--signal:#0B6E7A;--signal-dim:#DDF0F2;--win:#0E7A4F;--amber:#8F5E09;--on-signal:#fff;--lime:#c7ff41;
+--shadow:0 1px 2px rgba(13,23,35,.05),0 8px 24px -12px rgba(13,23,35,.22)}
+@media (prefers-color-scheme:dark){:root{--paper:#060E15;--surface:#0E1C26;--surface-2:#16293A;--ink:#E8F1F5;--ink-2:#B3C7D2;--muted:#7D94A2;--rule:#1F3543;
+--signal:#22D3EE;--signal-dim:#06303A;--win:#4ADE80;--amber:#FBBF24;--on-signal:#042A33;--shadow:0 1px 2px rgba(0,0,0,.45),0 10px 30px -14px rgba(0,0,0,.8)}}
+*,*::before,*::after{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:4.5rem}
+body{margin:0;background:var(--paper);color:var(--ink);font-family:"IBM Plex Sans",ui-sans-serif,system-ui,sans-serif;font-size:clamp(1rem,.97rem + .16vw,1.09rem);line-height:1.7;-webkit-font-smoothing:antialiased}
+a{color:var(--signal);text-underline-offset:3px}
+.topbar{position:sticky;top:0;z-index:20;background:color-mix(in srgb,var(--paper) 88%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--rule)}
+.topbar .in{max-width:1180px;margin:auto;padding:.6rem 1.25rem;display:flex;gap:1rem;align-items:center;justify-content:space-between;flex-wrap:wrap;font-size:.9rem}
+.topbar nav{display:flex;gap:1rem;align-items:center;flex-wrap:wrap}
+.topbar a{text-decoration:none;font-weight:500}
+.topbar .brand{font-family:"IBM Plex Mono",monospace;color:var(--ink)}
+.btn{display:inline-flex;align-items:center;gap:.4rem;padding:.42rem .85rem;border-radius:8px;border:1px solid var(--signal);text-decoration:none;font-weight:600;font-size:.9rem}
+.btn.primary{background:var(--signal);color:var(--on-signal)}
+.layout{max-width:1180px;margin:auto;padding:0 1.25rem 5rem;display:grid;grid-template-columns:250px minmax(0,1fr);gap:2.5rem}
+.toc{position:sticky;top:4.2rem;align-self:start;max-height:calc(100vh - 5rem);overflow:auto;padding:1.2rem 0;font-size:.86rem}
+.toc h2{font-size:.75rem;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);margin:0 0 .5rem;font-family:"IBM Plex Mono",monospace}
+.toc ol{list-style:none;margin:0;padding:0;border-left:2px solid var(--rule)}
+.toc li a{display:block;padding:.22rem 0 .22rem .8rem;color:var(--ink-2);text-decoration:none;line-height:1.35}
+.toc li a:hover{color:var(--signal);border-left:2px solid var(--signal);margin-left:-2px}
+main{min-width:0;padding-top:1.5rem}
+.hero{padding:1.6rem 0 .5rem}
+.eyebrow{font-family:"IBM Plex Mono",monospace;font-size:.8rem;letter-spacing:.1em;text-transform:uppercase;color:var(--signal);display:flex;gap:.5rem;align-items:center}
+.eyebrow .dot{width:.55rem;height:.55rem;border-radius:50%;background:var(--signal);display:inline-block}
+h1{font-family:"IBM Plex Sans Condensed","IBM Plex Sans",sans-serif;font-size:clamp(2rem,1.7rem + 1.5vw,3rem);line-height:1.12;margin:.6rem 0 .4rem;text-wrap:balance}
+.subtitle{font-size:1.15rem;color:var(--ink-2);margin:.2rem 0 1.2rem}
+.meta{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:.6rem;margin:1rem 0}
+.meta div{background:var(--surface);border:1px solid var(--rule);border-radius:10px;padding:.55rem .8rem;box-shadow:var(--shadow)}
+.meta span{display:block;font-size:.72rem;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);font-family:"IBM Plex Mono",monospace}
+.meta b{font-weight:600}
+.flagbox{display:flex;flex-wrap:wrap;align-items:center;gap:.8rem;background:#080b0b;color:#e8f1f5;border-radius:12px;padding:.8rem 1.1rem;margin:1rem 0 1.5rem}
+.flagbox span{font-family:"IBM Plex Mono",monospace;font-size:.72rem;letter-spacing:.12em;color:#9fb0b8}
+.flagbox code{background:none;color:var(--lime);font-size:1.15rem;padding:0;font-weight:600}
+.flagbox em{font-style:normal;color:#4ADE80;font-size:.88rem}
+.actions{display:flex;gap:.6rem;flex-wrap:wrap;margin:.4rem 0 1rem}
+h2{font-family:"IBM Plex Sans Condensed","IBM Plex Sans",sans-serif;font-size:clamp(1.5rem,1.36rem + .68vw,2rem);line-height:1.2;margin:2.8rem 0 .8rem;padding-top:.6rem;border-top:1px solid var(--rule)}
+h3{font-family:"IBM Plex Sans Condensed","IBM Plex Sans",sans-serif;font-size:1.25rem;margin:1.8rem 0 .5rem}
+.anchor{margin-left:.4rem;color:var(--muted);text-decoration:none;opacity:0;font-weight:400}
+h2:hover .anchor,h3:hover .anchor{opacity:1}
+p,li{color:var(--ink)}
+blockquote{margin:1rem 0;padding:.7rem 1rem;border-left:4px solid var(--signal);background:var(--signal-dim);border-radius:0 10px 10px 0}
+blockquote p{margin:.3rem 0}
+code{font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:.88em;background:var(--surface-2);padding:.08em .35em;border-radius:5px}
+pre{margin:0;overflow:auto}
+.hl{background:var(--surface);border:1px solid var(--rule);border-radius:10px;padding:.8rem 1rem;margin:1rem 0;font-size:.86rem;line-height:1.55;overflow:auto;box-shadow:var(--shadow)}
+.hl code{background:none;padding:0;font-size:1em}
+.tw{overflow-x:auto;margin:1rem 0}
+table{border-collapse:collapse;width:100%;font-size:.92rem;background:var(--surface);border:1px solid var(--rule);border-radius:10px}
+th,td{padding:.45rem .7rem;border-bottom:1px solid var(--rule);text-align:left;vertical-align:top}
+th{background:var(--surface-2);font-weight:600}
+figure{margin:1.6rem 0;background:var(--surface);border:1px solid var(--rule);border-radius:12px;padding:.6rem;box-shadow:var(--shadow)}
+figure img{display:block;width:100%;height:auto;border-radius:8px;cursor:zoom-in}
+figcaption{font-size:.88rem;color:var(--ink-2);padding:.6rem .4rem .2rem}
+figcaption b{color:var(--signal)}
+hr{border:0;border-top:1px dashed var(--rule);margin:2rem 0}
+footer{border-top:1px solid var(--rule);margin-top:3rem;padding:1.5rem 0;color:var(--muted);font-size:.9rem;display:flex;justify-content:space-between;flex-wrap:wrap;gap:.8rem}
+@media (max-width:900px){.layout{grid-template-columns:1fr;gap:0}.toc{position:static;max-height:none;border:1px solid var(--rule);border-radius:10px;padding:.8rem 1rem;margin-top:1rem;background:var(--surface)}.toc ol{border-left:0}.toc li a{padding-left:0}}
+
+pre { line-height: 125%; }
+td.linenos .normal { color: #666666; background-color: transparent; padding-left: 5px; padding-right: 5px; }
+span.linenos { color: #666666; background-color: transparent; padding-left: 5px; padding-right: 5px; }
+td.linenos .special { color: #000000; background-color: #ffffc0; padding-left: 5px; padding-right: 5px; }
+span.linenos.special { color: #000000; background-color: #ffffc0; padding-left: 5px; padding-right: 5px; }
+.hl .hll { background-color: #ffffcc }
+.hl { background: #f0f0f0; }
+.hl .c { color: #60A0B0; font-style: italic } /* Comment */
+.hl .err { border: 1px solid #F00 } /* Error */
+.hl .k { color: #007020; font-weight: bold } /* Keyword */
+.hl .o { color: #666 } /* Operator */
+.hl .ch { color: #60A0B0; font-style: italic } /* Comment.Hashbang */
+.hl .cm { color: #60A0B0; font-style: italic } /* Comment.Multiline */
+.hl .cp { color: #007020 } /* Comment.Preproc */
+.hl .cpf { color: #60A0B0; font-style: italic } /* Comment.PreprocFile */
+.hl .c1 { color: #60A0B0; font-style: italic } /* Comment.Single */
+.hl .cs { color: #60A0B0; background-color: #FFF0F0 } /* Comment.Special */
+.hl .gd { color: #A00000 } /* Generic.Deleted */
+.hl .ge { font-style: italic } /* Generic.Emph */
+.hl .ges { font-weight: bold; font-style: italic } /* Generic.EmphStrong */
+.hl .gr { color: #F00 } /* Generic.Error */
+.hl .gh { color: #000080; font-weight: bold } /* Generic.Heading */
+.hl .gi { color: #00A000 } /* Generic.Inserted */
+.hl .go { color: #888 } /* Generic.Output */
+.hl .gp { color: #C65D09; font-weight: bold } /* Generic.Prompt */
+.hl .gs { font-weight: bold } /* Generic.Strong */
+.hl .gu { color: #800080; font-weight: bold } /* Generic.Subheading */
+.hl .gt { color: #04D } /* Generic.Traceback */
+.hl .kc { color: #007020; font-weight: bold } /* Keyword.Constant */
+.hl .kd { color: #007020; font-weight: bold } /* Keyword.Declaration */
+.hl .kn { color: #007020; font-weight: bold } /* Keyword.Namespace */
+.hl .kp { color: #007020 } /* Keyword.Pseudo */
+.hl .kr { color: #007020; font-weight: bold } /* Keyword.Reserved */
+.hl .kt { color: #902000 } /* Keyword.Type */
+.hl .m { color: #40A070 } /* Literal.Number */
+.hl .s { color: #4070A0 } /* Literal.String */
+.hl .na { color: #4070A0 } /* Name.Attribute */
+.hl .nb { color: #007020 } /* Name.Builtin */
+.hl .nc { color: #0E84B5; font-weight: bold } /* Name.Class */
+.hl .no { color: #60ADD5 } /* Name.Constant */
+.hl .nd { color: #555; font-weight: bold } /* Name.Decorator */
+.hl .ni { color: #D55537; font-weight: bold } /* Name.Entity */
+.hl .ne { color: #007020 } /* Name.Exception */
+.hl .nf { color: #06287E } /* Name.Function */
+.hl .nl { color: #002070; font-weight: bold } /* Name.Label */
+.hl .nn { color: #0E84B5; font-weight: bold } /* Name.Namespace */
+.hl .nt { color: #062873; font-weight: bold } /* Name.Tag */
+.hl .nv { color: #BB60D5 } /* Name.Variable */
+.hl .ow { color: #007020; font-weight: bold } /* Operator.Word */
+.hl .w { color: #BBB } /* Text.Whitespace */
+.hl .mb { color: #40A070 } /* Literal.Number.Bin */
+.hl .mf { color: #40A070 } /* Literal.Number.Float */
+.hl .mh { color: #40A070 } /* Literal.Number.Hex */
+.hl .mi { color: #40A070 } /* Literal.Number.Integer */
+.hl .mo { color: #40A070 } /* Literal.Number.Oct */
+.hl .sa { color: #4070A0 } /* Literal.String.Affix */
+.hl .sb { color: #4070A0 } /* Literal.String.Backtick */
+.hl .sc { color: #4070A0 } /* Literal.String.Char */
+.hl .dl { color: #4070A0 } /* Literal.String.Delimiter */
+.hl .sd { color: #4070A0; font-style: italic } /* Literal.String.Doc */
+.hl .s2 { color: #4070A0 } /* Literal.String.Double */
+.hl .se { color: #4070A0; font-weight: bold } /* Literal.String.Escape */
+.hl .sh { color: #4070A0 } /* Literal.String.Heredoc */
+.hl .si { color: #70A0D0; font-style: italic } /* Literal.String.Interpol */
+.hl .sx { color: #C65D09 } /* Literal.String.Other */
+.hl .sr { color: #235388 } /* Literal.String.Regex */
+.hl .s1 { color: #4070A0 } /* Literal.String.Single */
+.hl .ss { color: #517918 } /* Literal.String.Symbol */
+.hl .bp { color: #007020 } /* Name.Builtin.Pseudo */
+.hl .fm { color: #06287E } /* Name.Function.Magic */
+.hl .vc { color: #BB60D5 } /* Name.Variable.Class */
+.hl .vg { color: #BB60D5 } /* Name.Variable.Global */
+.hl .vi { color: #BB60D5 } /* Name.Variable.Instance */
+.hl .vm { color: #BB60D5 } /* Name.Variable.Magic */
+.hl .il { color: #40A070 } /* Literal.Number.Integer.Long */
+@media (prefers-color-scheme:dark){pre { line-height: 125%; }
+td.linenos .normal { color: #6e7681; background-color: #0d1117; padding-left: 5px; padding-right: 5px; }
+span.linenos { color: #6e7681; background-color: #0d1117; padding-left: 5px; padding-right: 5px; }
+td.linenos .special { color: #e6edf3; background-color: #6e7681; padding-left: 5px; padding-right: 5px; }
+span.linenos.special { color: #e6edf3; background-color: #6e7681; padding-left: 5px; padding-right: 5px; }
+.hl .hll { background-color: #6e7681 }
+.hl { background: #0d1117; color: #E6EDF3 }
+.hl .c { color: #8B949E; font-style: italic } /* Comment */
+.hl .err { color: #F85149 } /* Error */
+.hl .esc { color: #E6EDF3 } /* Escape */
+.hl .g { color: #E6EDF3 } /* Generic */
+.hl .k { color: #FF7B72 } /* Keyword */
+.hl .l { color: #A5D6FF } /* Literal */
+.hl .n { color: #E6EDF3 } /* Name */
+.hl .o { color: #FF7B72; font-weight: bold } /* Operator */
+.hl .x { color: #E6EDF3 } /* Other */
+.hl .p { color: #E6EDF3 } /* Punctuation */
+.hl .ch { color: #8B949E; font-style: italic } /* Comment.Hashbang */
+.hl .cm { color: #8B949E; font-style: italic } /* Comment.Multiline */
+.hl .cp { color: #8B949E; font-weight: bold; font-style: italic } /* Comment.Preproc */
+.hl .cpf { color: #8B949E; font-style: italic } /* Comment.PreprocFile */
+.hl .c1 { color: #8B949E; font-style: italic } /* Comment.Single */
+.hl .cs { color: #8B949E; font-weight: bold; font-style: italic } /* Comment.Special */
+.hl .gd { color: #FFA198; background-color: #490202 } /* Generic.Deleted */
+.hl .ge { color: #E6EDF3; font-style: italic } /* Generic.Emph */
+.hl .ges { color: #E6EDF3; font-weight: bold; font-style: italic } /* Generic.EmphStrong */
+.hl .gr { color: #FFA198 } /* Generic.Error */
+.hl .gh { color: #79C0FF; font-weight: bold } /* Generic.Heading */
+.hl .gi { color: #56D364; background-color: #0F5323 } /* Generic.Inserted */
+.hl .go { color: #8B949E } /* Generic.Output */
+.hl .gp { color: #8B949E } /* Generic.Prompt */
+.hl .gs { color: #E6EDF3; font-weight: bold } /* Generic.Strong */
+.hl .gu { color: #79C0FF } /* Generic.Subheading */
+.hl .gt { color: #FF7B72 } /* Generic.Traceback */
+.hl .g-Underline { color: #E6EDF3; text-decoration: underline } /* Generic.Underline */
+.hl .kc { color: #79C0FF } /* Keyword.Constant */
+.hl .kd { color: #FF7B72 } /* Keyword.Declaration */
+.hl .kn { color: #FF7B72 } /* Keyword.Namespace */
+.hl .kp { color: #79C0FF } /* Keyword.Pseudo */
+.hl .kr { color: #FF7B72 } /* Keyword.Reserved */
+.hl .kt { color: #FF7B72 } /* Keyword.Type */
+.hl .ld { color: #79C0FF } /* Literal.Date */
+.hl .m { color: #A5D6FF } /* Literal.Number */
+.hl .s { color: #A5D6FF } /* Literal.String */
+.hl .na { color: #E6EDF3 } /* Name.Attribute */
+.hl .nb { color: #E6EDF3 } /* Name.Builtin */
+.hl .nc { color: #F0883E; font-weight: bold } /* Name.Class */
+.hl .no { color: #79C0FF; font-weight: bold } /* Name.Constant */
+.hl .nd { color: #D2A8FF; font-weight: bold } /* Name.Decorator */
+.hl .ni { color: #FFA657 } /* Name.Entity */
+.hl .ne { color: #F0883E; font-weight: bold } /* Name.Exception */
+.hl .nf { color: #D2A8FF; font-weight: bold } /* Name.Function */
+.hl .nl { color: #79C0FF; font-weight: bold } /* Name.Label */
+.hl .nn { color: #FF7B72 } /* Name.Namespace */
+.hl .nx { color: #E6EDF3 } /* Name.Other */
+.hl .py { color: #79C0FF } /* Name.Property */
+.hl .nt { color: #7EE787 } /* Name.Tag */
+.hl .nv { color: #79C0FF } /* Name.Variable */
+.hl .ow { color: #FF7B72; font-weight: bold } /* Operator.Word */
+.hl .pm { color: #E6EDF3 } /* Punctuation.Marker */
+.hl .w { color: #6E7681 } /* Text.Whitespace */
+.hl .mb { color: #A5D6FF } /* Literal.Number.Bin */
+.hl .mf { color: #A5D6FF } /* Literal.Number.Float */
+.hl .mh { color: #A5D6FF } /* Literal.Number.Hex */
+.hl .mi { color: #A5D6FF } /* Literal.Number.Integer */
+.hl .mo { color: #A5D6FF } /* Literal.Number.Oct */
+.hl .sa { color: #79C0FF } /* Literal.String.Affix */
+.hl .sb { color: #A5D6FF } /* Literal.String.Backtick */
+.hl .sc { color: #A5D6FF } /* Literal.String.Char */
+.hl .dl { color: #79C0FF } /* Literal.String.Delimiter */
+.hl .sd { color: #A5D6FF } /* Literal.String.Doc */
+.hl .s2 { color: #A5D6FF } /* Literal.String.Double */
+.hl .se { color: #79C0FF } /* Literal.String.Escape */
+.hl .sh { color: #79C0FF } /* Literal.String.Heredoc */
+.hl .si { color: #A5D6FF } /* Literal.String.Interpol */
+.hl .sx { color: #A5D6FF } /* Literal.String.Other */
+.hl .sr { color: #79C0FF } /* Literal.String.Regex */
+.hl .s1 { color: #A5D6FF } /* Literal.String.Single */
+.hl .ss { color: #A5D6FF } /* Literal.String.Symbol */
+.hl .bp { color: #E6EDF3 } /* Name.Builtin.Pseudo */
+.hl .fm { color: #D2A8FF; font-weight: bold } /* Name.Function.Magic */
+.hl .vc { color: #79C0FF } /* Name.Variable.Class */
+.hl .vg { color: #79C0FF } /* Name.Variable.Global */
+.hl .vi { color: #79C0FF } /* Name.Variable.Instance */
+.hl .vm { color: #79C0FF } /* Name.Variable.Magic */
+.hl .il { color: #A5D6FF } /* Literal.Number.Integer.Long */}</style>
+</head>
+<body>
+<div class="topbar"><div class="in">
+  <a class="brand" href="https://romilp619.github.io/">← Romil Patel · portfolio</a>
+  <nav aria-label="Page links">
+    <a href="https://romilp619.github.io/CTF/">CTF write-ups</a>
+    <a href="./README.md">Markdown</a>
+    <a href="https://github.com/romilp619">GitHub</a>
+    <a class="btn primary" href="./broken_rom_writeup.pdf" download>Download PDF</a>
+  </nav>
+</div></div>
+<div class="layout">
+<aside class="toc" aria-label="Contents"><h2>Contents</h2><ol>
+<li><a href="#tl-dr">TL;DR</a></li>
+<li><a href="#challenge-description-artifacts">Challenge description &amp; artifacts</a></li>
+<li><a href="#step-1-recon-what-do-we-actually-have">Step 1 — Recon: what do we actually have?</a></li>
+<li><a href="#step-2-the-nte-rom-format">Step 2 — The .nte ROM format</a></li>
+<li><a href="#step-3-reversing-corrupt-two-corruption-loops">Step 3 — Reversing corrupt: two corruption loops</a></li>
+<li><a href="#step-4-the-whole-corruption-pipeline-in-one-picture">Step 4 — The whole corruption pipeline in one picture</a></li>
+<li><a href="#step-5-reversing-the-vm-s-integrity-check-the-aha">Step 5 — Reversing the VM's integrity check (the "aha!")</a></li>
+<li><a href="#step-6-stage-1-leaking-the-low-nibble-of-every-mask">Step 6 — Stage 1: leaking the low nibble of every mask</a></li>
+<li><a href="#step-7-stage-2-an-early-abort-brute-force-kernel">Step 7 — Stage 2: an early-abort brute-force kernel</a></li>
+<li><a href="#step-8-stages-2-3-exactly-one-hit-and-a-sha-256-verified-rom">Step 8 — Stages 2+3: exactly one hit, and a SHA-256-verified ROM</a></li>
+<li><a href="#step-9-stage-4-anti-debug-and-recovering-the-time-key">Step 9 — Stage 4: anti-debug, and recovering the time() key</a></li>
+<li><a href="#step-10-stage-5-the-vm-as-a-chained-cipher-oracle">Step 10 — Stage 5: the VM as a chained-cipher oracle</a></li>
+<li><a href="#step-11-the-flag-and-a-full-circle-proof">Step 11 — The flag, and a full-circle proof</a></li>
+<li><a href="#flag">Flag</a></li>
+<li><a href="#key-takeaways">Key takeaways</a></li>
+<li><a href="#appendix-full-solver-source">Appendix — Full solver source</a></li>
+</ol></aside>
+<main>
+<header class="hero">
+  <div class="eyebrow"><span class="dot" aria-hidden="true"></span><span>niteCTF 2026 · Reverse Engineering</span></div>
+  <h1>Broken Rom</h1>
+  <p class="subtitle">Repairing a ROM by turning its own integrity check against the corruptor</p>
+  <div class="meta">
+    <div><span>Event</span><b>niteCTF 2026</b></div>
+    <div><span>Category</span><b>Reverse Engineering</b></div>
+    <div><span>Final points</span><b>50 · 373 solves</b></div>
+    <div><span>Write-up by</span><b>R0W8L · KernelKittens</b></div>
+    <div><span>Challenge author</span><b>kmadscientist</b></div>
+  </div>
+  <div class="flagbox"><span>FLAG</span><code>nite{Bru71n_4w4y}</code><em>SHA-256 verified ✔</em></div>
+  <div class="actions"><a class="btn primary" href="./broken_rom_writeup.pdf" download>⬇ Download PDF write-up (18 pages)</a><a class="btn" href="./README.md">Markdown version</a></div>
+</header>
+<h2 id="tl-dr" id="tldr">TL;DR<a class="anchor" href="#tl-dr" aria-label="Link to this section">#</a></h2>
+<blockquote>
+<p>We get a custom VM (<code>vm</code>), a ROM for it with 1020 corrupted bytes (<code>brokenrom.nte</code>), and the tool that broke it (<code>corrupt</code>). The corruptor XORs the ROM's bytecode with 17 masks taken from the encrypted flag, then 1003 more masks from a PCG64 stream seeded by those 17. It never touches the ROM's <strong>nibble-parity section</strong>. That section gives us the low nibble of every mask. A 2^41 brute-force through FNV-1a → splitmix64 → PCG64 gives back the 17 masks, which repairs the ROM (SHA-256 verified). The same 17 masks are <code>f(encflag)</code>. Brute-forcing the vm's <code>time()</code> seed and using the repaired vm as an oracle, byte by byte, gives the flag. Running <code>corrupt(fixed.nte, encflag)</code> then reproduces the handout ROM <strong>byte for byte</strong>.</p>
+</blockquote>
+<h2 id="challenge-description-artifacts" id="challenge-description-artifacts">Challenge description &amp; artifacts<a class="anchor" href="#challenge-description-artifacts" aria-label="Link to this section">#</a></h2>
+<blockquote>
+<p><em>Someone broke my rom. Thankfully they left behind the tool they used. Can you fix it?</em>
+<em>I might give you something good if you succeed</em></p>
+<ul>
+<li>encflag has a length of 17 bytes.</li>
+<li>flag.sha256 contains the sha256 hash of the flag without any new lines, computed as <code>printf '%s' "$(cat flag.txt)" | sha256sum</code></li>
+</ul>
+</blockquote>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>File</th>
+<th style="text-align: right;">Size</th>
+<th>Type</th>
+<th>SHA-256</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>vm</code></td>
+<td style="text-align: right;">19 192</td>
+<td>ELF64 x86-64, stripped</td>
+<td><code>cd8b1728…2656c925f</code></td>
+</tr>
+<tr>
+<td><code>corrupt</code></td>
+<td style="text-align: right;">10 984</td>
+<td>ELF64 x86-64, stripped</td>
+<td><code>db539a46…01db31d8a3</code></td>
+</tr>
+<tr>
+<td><code>brokenrom.nte</code></td>
+<td style="text-align: right;">1 570</td>
+<td>custom ROM ("nite" magic)</td>
+<td><code>e8a4aa53…881c8fbc0a8450</code></td>
+</tr>
+<tr>
+<td><code>flag.sha256</code></td>
+<td style="text-align: right;">65</td>
+<td>text</td>
+<td><code>9d4dd314…f8c39e02d05</code></td>
+</tr>
+<tr>
+<td><code>CHALLENGE.md</code></td>
+<td style="text-align: right;">353</td>
+<td>text</td>
+<td>—</td>
+</tr>
+</tbody>
+</table></div>
+<p>Note that <code>encflag</code> is <strong>not</strong> shipped. We only know it is 17 bytes long.</p>
+<p>Both binaries link against <code>libcrypto.so.4</code> (symbol version <code>OPENSSL_4.0.0</code>), which current distros don't ship yet. A 7-line shim that exports <code>SHA256@OPENSSL_4.0.0</code> and forwards to the system <code>libcrypto.so.3</code> makes both run unmodified (<code>solver/sha256_shim.c</code>).</p>
+<h3 id="solve-roadmap" id="solve-roadmap">Solve roadmap<a class="anchor" href="#solve-roadmap" aria-label="Link to this section">#</a></h3>
+<ol>
+<li><strong>Recon and ROM format.</strong> Map out the <code>.nte</code> container shared by <code>vm</code> and <code>corrupt</code> (Steps 1–2).</li>
+<li><strong>Reverse the corruptor.</strong> 17 direct masks plus a PCG64 stream seeded by them (Steps 3–4).</li>
+<li><strong>Find the leak.</strong> The VM's nibble-parity section survives corruption and gives the low nibble of every mask (Steps 5–6).</li>
+<li><strong>Brute-force 2^41.</strong> Recover the 17 masks, regenerate the stream and repair the ROM with a SHA-256 check (Steps 7–8).</li>
+<li><strong>Attack the encryption.</strong> Recover the <code>time()</code> key and use the VM as an oracle to read the flag (Steps 9–11).</li>
+<li><strong>Prove it.</strong> Re-corrupt with the author's tool and get the handout back byte for byte (Step 11).</li>
+</ol>
+<figure><a href="./screenshots/step_00_attack_path_overview.png" target="_blank" rel="noopener"><img src="./screenshots/step_00_attack_path_overview.png" alt="Figure 0 — Attack path overview" decoding="async"></a><figcaption><b>Figure 0.</b> Attack path overview. Each stage turns one leak into the next secret, and every arrow was re-executed for this writeup.</figcaption></figure>
+
+<hr />
+<h2 id="step-1-recon-what-do-we-actually-have" id="step-1-recon-what-do-we-actually-have">Step 1 — Recon: what do we actually have?<a class="anchor" href="#step-1-recon-what-do-we-actually-have" aria-label="Link to this section">#</a></h2>
+<p>We start by listing the handout, hashing every file and poking both binaries. <code>corrupt</code> needs an <em>original</em> ROM, an <em>encflag</em> file and an output path. It refuses the broken ROM ("not the original rom"), so it validates its input somehow. <code>vm brokenrom.nte</code> exits silently with status 1. The VM also rejects the ROM, so we need to know exactly what both programs check.</p>
+<figure><a href="./screenshots/step_01_recon.png" target="_blank" rel="noopener"><img src="./screenshots/step_01_recon.png" alt="Figure 1 — Handout inventory, hashes and first contact with both binaries" decoding="async"></a><figcaption><b>Figure 1.</b> Handout inventory, hashes and first contact with both binaries. Both tools reject the broken ROM.</figcaption></figure>
+
+<h2 id="step-2-the-nte-rom-format" id="step-2-the-nte-rom-format">Step 2 — The .nte ROM format<a class="anchor" href="#step-2-the-nte-rom-format" aria-label="Link to this section">#</a></h2>
+<p>The loaders of both binaries (<code>corrupt</code> fcn.00401269, <code>vm</code> fcn.00402686) parse the file the same way. They read a 4-byte magic, 32 bytes, then two sections whose lengths come from the file size L: <code>(2L−80)/6 = 510</code> and <code>(2L−80)/3 = 1020</code>, with a 4-byte field between them. The 32 bytes are <code>SHA256(data)</code>. The 1020-byte section is the VM bytecode. The 510-byte section is exactly one <strong>nibble</strong> per bytecode byte, which is suspicious and becomes the key to the whole challenge.</p>
+<figure><a href="./screenshots/step_02_rom_layout.png" target="_blank" rel="noopener"><img src="./screenshots/step_02_rom_layout.png" alt="Figure 2 — Hexdump of the ROM header and section boundaries" decoding="async"></a><figcaption><b>Figure 2.</b> Hexdump of the ROM header and section boundaries, decoded with <code>layout.py</code>. The second "nite" at 0x222 marks the start of the data section.</figcaption></figure>
+
+<div class="tw"><table>
+<thead>
+<tr>
+<th>Offset</th>
+<th style="text-align: right;">Size</th>
+<th>Field</th>
+<th>Touched by <code>corrupt</code>?</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>0x000</code></td>
+<td style="text-align: right;">4</td>
+<td>magic <code>nite</code></td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>0x004</code></td>
+<td style="text-align: right;">32</td>
+<td><code>SHA256(data)</code></td>
+<td>no (it is <em>verified</em> on input)</td>
+</tr>
+<tr>
+<td><code>0x024</code></td>
+<td style="text-align: right;">510</td>
+<td>parity: low nibble of <code>d[i] ^ d[i-3]</code>, 2 per byte</td>
+<td><strong>no</strong></td>
+</tr>
+<tr>
+<td><code>0x222</code></td>
+<td style="text-align: right;">4</td>
+<td>entry / second <code>nite</code></td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>0x226</code></td>
+<td style="text-align: right;">1020</td>
+<td>VM bytecode <code>data[]</code></td>
+<td><strong>yes, all 1020 bytes</strong></td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="step-3-reversing-corrupt-two-corruption-loops" id="step-3-reversing-corrupt-two-corruption-loops">Step 3 — Reversing <code>corrupt</code>: two corruption loops<a class="anchor" href="#step-3-reversing-corrupt-two-corruption-loops" aria-label="Link to this section">#</a></h2>
+<p><code>corrupt</code> first checks <code>SHA256(data) == header</code> (hence "not the original rom"). It then runs two loops over the data section:</p>
+<ol>
+<li><strong>Direct masks (i &lt; 17).</strong> <code>m = f(encflag[i])</code>, <code>data[i] ^= m</code>, and every <code>m</code> is folded into an FNV-1a-64 hash.</li>
+<li><strong>Stream masks (17 ≤ i &lt; 1020).</strong> The FNV hash seeds splitmix64. Four outputs form a 128-bit PCG64 state and increment, with multiplier <code>0x2360ed051fc65da4_4385df649fccf645</code>. Each XSL-RR output gives <code>m = f((out &gt;&gt; 32) &amp; 0xff)</code> and <code>data[i] ^= m</code>.</li>
+</ol>
+<p><code>f</code> (fcn.004011f6) is <code>1&lt;&lt;(2x&amp;6) ^ 1&lt;&lt;((x&gt;&gt;2)&amp;7) ^ 1&lt;&lt;(x&gt;&gt;5)</code>, so every mask has 1 or 3 bits set and only <strong>60</strong> distinct masks exist. The SHA-256 header and the 510-byte parity section are <strong>written back untouched</strong>.</p>
+<figure><a href="./screenshots/step_03_corrupt_disasm.png" target="_blank" rel="noopener"><img src="./screenshots/step_03_corrupt_disasm.png" alt="Figure 3 — Annotated r2 disassembly of corrupt&#x27;s two loops" decoding="async"></a><figcaption><b>Figure 3.</b> Annotated r2 disassembly of corrupt's two loops: FNV-1a over the direct masks, then the PCG64 XSL-RR stream.</figcaption></figure>
+
+<h2 id="step-4-the-whole-corruption-pipeline-in-one-picture" id="step-4-the-whole-corruption-pipeline-in-one-picture">Step 4 — The whole corruption pipeline in one picture<a class="anchor" href="#step-4-the-whole-corruption-pipeline-in-one-picture" aria-label="Link to this section">#</a></h2>
+<p>So every one of the 1020 corrupted bytes is a deterministic function of <strong>17 unknown masks</strong>. If we recover those 17 masks, we repair the whole ROM. And because <code>m[i] = f(encflag[i])</code>, those masks are also our only view of the encrypted flag.</p>
+<figure><a href="./screenshots/step_04_corruption_pipeline.png" target="_blank" rel="noopener"><img src="./screenshots/step_04_corruption_pipeline.png" alt="Figure 4 — Data-flow of corrupt" decoding="async"></a><figcaption><b>Figure 4.</b> Data-flow of corrupt. Everything in purple depends only on the 17 direct masks. Green and yellow sections survive corruption.</figcaption></figure>
+
+<p>Here is <code>corrupt</code> reconstructed as C-like pseudocode from Figure 3. Every constant comes from the binary:</p>
+<div class="hl"><pre><span></span><code><span class="c1">// corrupt &lt;input_rom&gt; &lt;encflag_file&gt; &lt;output_rom&gt;</span>
+<span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">SHA256</span><span class="p">(</span><span class="n">data</span><span class="p">,</span><span class="w"> </span><span class="mi">1020</span><span class="p">)</span><span class="w"> </span><span class="o">!=</span><span class="w"> </span><span class="n">rom</span><span class="p">.</span><span class="n">sha</span><span class="p">)</span><span class="w"> </span><span class="n">die</span><span class="p">(</span><span class="s">"not the original rom"</span><span class="p">);</span>
+<span class="kt">uint64_t</span><span class="w"> </span><span class="n">h</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mh">0xcbf29ce484222325</span><span class="p">;</span><span class="w">                       </span><span class="c1">// FNV-1a 64 offset basis</span>
+<span class="k">for</span><span class="w"> </span><span class="p">(</span><span class="n">i</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">;</span><span class="w"> </span><span class="n">i</span><span class="w"> </span><span class="o">&lt;</span><span class="w"> </span><span class="mi">17</span><span class="p">;</span><span class="w"> </span><span class="n">i</span><span class="o">++</span><span class="p">)</span><span class="w"> </span><span class="p">{</span><span class="w">                             </span><span class="c1">// 17 = len(encflag)</span>
+<span class="w">    </span><span class="n">m</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">f</span><span class="p">(</span><span class="n">encflag</span><span class="p">[</span><span class="n">i</span><span class="p">]);</span><span class="w">   </span><span class="n">data</span><span class="p">[</span><span class="n">i</span><span class="p">]</span><span class="w"> </span><span class="o">^=</span><span class="w"> </span><span class="n">m</span><span class="p">;</span><span class="w">   </span><span class="n">h</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">(</span><span class="n">h</span><span class="w"> </span><span class="o">^</span><span class="w"> </span><span class="n">m</span><span class="p">)</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="mh">0x100000001b3</span><span class="p">;</span>
+<span class="p">}</span>
+<span class="n">s1</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">splitmix64</span><span class="p">(</span><span class="o">&amp;</span><span class="n">h</span><span class="p">);</span><span class="w"> </span><span class="n">s2</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">splitmix64</span><span class="p">(</span><span class="o">&amp;</span><span class="n">h</span><span class="p">);</span><span class="w"> </span><span class="n">s3</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">splitmix64</span><span class="p">(</span><span class="o">&amp;</span><span class="n">h</span><span class="p">);</span><span class="w"> </span><span class="n">s4</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">splitmix64</span><span class="p">(</span><span class="o">&amp;</span><span class="n">h</span><span class="p">);</span>
+<span class="n">u128</span><span class="w"> </span><span class="n">st</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">s1</span><span class="o">:</span><span class="n">s2</span><span class="p">,</span><span class="w"> </span><span class="n">inc</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">s3</span><span class="o">:</span><span class="p">(</span><span class="n">s4</span><span class="w"> </span><span class="o">|</span><span class="w"> </span><span class="mi">1</span><span class="p">);</span>
+<span class="k">for</span><span class="w"> </span><span class="p">(</span><span class="n">i</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">17</span><span class="p">;</span><span class="w"> </span><span class="n">i</span><span class="w"> </span><span class="o">&lt;</span><span class="w"> </span><span class="mi">1020</span><span class="p">;</span><span class="w"> </span><span class="n">i</span><span class="o">++</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="n">o</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">rotr64</span><span class="p">(</span><span class="n">hi</span><span class="p">(</span><span class="n">st</span><span class="p">)</span><span class="w"> </span><span class="o">^</span><span class="w"> </span><span class="n">lo</span><span class="p">(</span><span class="n">st</span><span class="p">),</span><span class="w"> </span><span class="n">hi</span><span class="p">(</span><span class="n">st</span><span class="p">)</span><span class="w"> </span><span class="o">&gt;&gt;</span><span class="w"> </span><span class="mi">58</span><span class="p">);</span><span class="w">        </span><span class="c1">// PCG64 XSL-RR output</span>
+<span class="w">    </span><span class="n">st</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">st</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="mh">0x2360ed051fc65da4</span><span class="n">_4385df649fccf645</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="n">inc</span><span class="p">;</span>
+<span class="w">    </span><span class="n">data</span><span class="p">[</span><span class="n">i</span><span class="p">]</span><span class="w"> </span><span class="o">^=</span><span class="w"> </span><span class="n">f</span><span class="p">((</span><span class="n">o</span><span class="w"> </span><span class="o">&gt;&gt;</span><span class="w"> </span><span class="mi">32</span><span class="p">)</span><span class="w"> </span><span class="o">&amp;</span><span class="w"> </span><span class="mh">0xff</span><span class="p">);</span>
+<span class="p">}</span>
+<span class="n">write</span><span class="p">(</span><span class="s">"nite"</span><span class="p">,</span><span class="w"> </span><span class="n">rom</span><span class="p">.</span><span class="n">sha</span><span class="p">,</span><span class="w"> </span><span class="n">rom</span><span class="p">.</span><span class="n">parity</span><span class="p">,</span><span class="w"> </span><span class="n">rom</span><span class="p">.</span><span class="n">entry</span><span class="p">,</span><span class="w"> </span><span class="n">data</span><span class="p">);</span><span class="w">   </span><span class="c1">// header + parity copied verbatim</span>
+</code></pre></div>
+
+<h2 id="step-5-reversing-the-vm-s-integrity-check-the-aha" id="step-5-reversing-the-vms-integrity-check-the-aha">Step 5 — Reversing the VM's integrity check (the "aha!")<a class="anchor" href="#step-5-reversing-the-vm-s-integrity-check-the-aha" aria-label="Link to this section">#</a></h2>
+<p>Why does <code>vm</code> reject the broken ROM? In fcn.00402849 it:</p>
+<ol>
+<li>compares <code>SHA256(data)</code> with the header, then</li>
+<li>builds <code>out[i+3] = d[i+3] ^ d[i]</code> (a 3-byte delta, with the first 3 bytes copied as-is), then</li>
+<li>calls fcn.00402786, which packs the <strong>low nibble</strong> of every <code>out[i]</code> into 510 bytes, and <code>memcmp</code>s that against the parity section.</li>
+</ol>
+<p>So the parity section stores <code>lo4(d[i] ^ d[i−3])</code> for the <strong>original</strong> data, and <code>corrupt</code> never touches it. Undoing the delta gives <code>lo4(original[i])</code> for all 1020 bytes. XOR that with the broken byte and we get <code>lo4(mask[i])</code> for every position, <strong>including the 1003 PCG64 stream positions</strong>. That is a 4012-bit fingerprint of the unknown seed.</p>
+<figure><a href="./screenshots/step_05_vm_integrity.png" target="_blank" rel="noopener"><img src="./screenshots/step_05_vm_integrity.png" alt="Figure 5 — vm&#x27;s integrity check" decoding="async"></a><figcaption><b>Figure 5.</b> vm's integrity check: SHA-256, 3-byte delta, then nibble packing compared against the parity section.</figcaption></figure>
+
+<h2 id="step-6-stage-1-leaking-the-low-nibble-of-every-mask" id="step-6-stage-1-leaking-the-low-nibble-of-every-mask">Step 6 — Stage 1: leaking the low nibble of every mask<a class="anchor" href="#step-6-stage-1-leaking-the-low-nibble-of-every-mask" aria-label="Link to this section">#</a></h2>
+<p><code>stage1_parity.py</code> unpacks the 1020 nibbles, undoes the delta and XORs with the broken data. It writes <code>DIFF[1020]</code> (low nibble of each mask) to <code>diff.h</code>. For the first 17 positions, only masks in the image of <code>f</code> with the right low nibble are possible: 1 to 8 candidates per byte, <strong>2.9 × 10¹² ≈ 2^41</strong> tuples in total. The 1003 stream nibbles are a filter that no wrong seed survives (a random guess passes one position with p ≈ 0.12).</p>
+<div class="hl"><pre><span></span><code>nib[i]       = (parity[i/2] &gt;&gt; 4*(i%2)) &amp; 0xF          # unpack, low nibble first
+lo(orig[i])  = nib[i]                    (i &lt;  3)
+lo(orig[i])  = nib[i] ^ lo(orig[i-3])    (i &gt;= 3)       # undo the 3-byte delta
+DIFF[i]      = lo(broken[i]) ^ lo(orig[i]) = lo(mask[i])
+</code></pre></div>
+
+<p>Here are the first bytes of the data section worked through by hand. The last column is the full mask, which we only learn after Step 8. Its low nibble always equals <code>DIFF</code>.</p>
+<div class="tw"><table>
+<thead>
+<tr>
+<th style="text-align: right;">i</th>
+<th>broken <code>d[i]</code></th>
+<th style="text-align: right;">parity nibble</th>
+<th style="text-align: right;"><code>lo(orig[i])</code></th>
+<th style="text-align: right;"><code>DIFF[i]</code></th>
+<th>full mask (Step 8)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: right;">0</td>
+<td><code>0x3b</code></td>
+<td style="text-align: right;">9</td>
+<td style="text-align: right;">9</td>
+<td style="text-align: right;">2</td>
+<td><code>0x02</code></td>
+</tr>
+<tr>
+<td style="text-align: right;">1</td>
+<td><code>0x17</code></td>
+<td style="text-align: right;">7</td>
+<td style="text-align: right;">7</td>
+<td style="text-align: right;">0</td>
+<td><code>0x10</code></td>
+</tr>
+<tr>
+<td style="text-align: right;">2</td>
+<td><code>0x64</code></td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">4</td>
+<td><code>0x64</code></td>
+</tr>
+<tr>
+<td style="text-align: right;">3</td>
+<td><code>0x52</code></td>
+<td style="text-align: right;">11</td>
+<td style="text-align: right;">11⊕9 = 2</td>
+<td style="text-align: right;">0</td>
+<td><code>0x70</code></td>
+</tr>
+<tr>
+<td style="text-align: right;">4</td>
+<td><code>0x86</code></td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">1⊕7 = 6</td>
+<td style="text-align: right;">0</td>
+<td><code>0x80</code></td>
+</tr>
+<tr>
+<td style="text-align: right;">5</td>
+<td><code>0x8c</code></td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0⊕0 = 0</td>
+<td style="text-align: right;">12</td>
+<td><code>0x8c</code></td>
+</tr>
+<tr>
+<td style="text-align: right;">17</td>
+<td><code>0x22</code></td>
+<td style="text-align: right;">14</td>
+<td style="text-align: right;">14⊕0 = 14</td>
+<td style="text-align: right;">12</td>
+<td><code>0x4c</code> (PCG64 stream)</td>
+</tr>
+</tbody>
+</table></div>
+<figure><a href="./screenshots/step_06_parity_leak.png" target="_blank" rel="noopener"><img src="./screenshots/step_06_parity_leak.png" alt="Figure 6 — Stage 1 output" decoding="async"></a><figcaption><b>Figure 6.</b> Stage 1 output: all 1020 mask nibbles recovered, and the size of the remaining search.</figcaption></figure>
+
+<h2 id="step-7-stage-2-an-early-abort-brute-force-kernel" id="step-7-stage-2-an-early-abort-brute-force-kernel">Step 7 — Stage 2: an early-abort brute-force kernel<a class="anchor" href="#step-7-stage-2-an-early-abort-brute-force-kernel" aria-label="Link to this section">#</a></h2>
+<p>For every candidate tuple we fold FNV-1a incrementally while recursing, so each leaf costs one multiply. We then run splitmix64 ×4 and step PCG64, comparing the low nibble of each produced mask with <code>DIFF[17..]</code>. Wrong seeds die after about 1.1 steps on average, so the 2^41 sweep is fast. During the CTF we also wrote a HIP port (<code>gbrute.hip</code>) for an AMD GPU. The CPU/OpenMP version shown here is what we re-ran for this writeup.</p>
+<figure><a href="./screenshots/step_07_brute_kernel.png" target="_blank" rel="noopener"><img src="./screenshots/step_07_brute_kernel.png" alt="Figure 7 — The heart of mask_brute.c" decoding="async"></a><figcaption><b>Figure 7.</b> The heart of <code>mask_brute.c</code>: recursion with an incremental FNV-1a hash, then the 1003-nibble PCG64 filter with early abort.</figcaption></figure>
+
+<p><strong>Why this is fast enough.</strong> A wrong seed survives one filter position with p ≈ 0.12. So the expected number of PCG64 steps per candidate is 1 / (1 − 0.12) ≈ 1.14, and the cost is dominated by the four splitmix64 calls. The first two free positions are collapsed into one OpenMP loop (6 × 8 = 48 independent slices for the full space), so the work spreads evenly over all cores. A false positive would have to match all 1003 nibbles (probability ≈ 2^−3069). One hit therefore means <em>the</em> answer, before we even check SHA-256.</p>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>Run (8 cores, shared box)</th>
+<th style="text-align: right;">Tuples</th>
+<th style="text-align: right;">Wall time</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>./mask_brute 2,16</code> (Figure 8)</td>
+<td style="text-align: right;">6.07 × 10¹⁰</td>
+<td style="text-align: right;">123.0 s</td>
+</tr>
+<tr>
+<td>full space, extrapolated</td>
+<td style="text-align: right;">2.91 × 10¹²</td>
+<td style="text-align: right;">≈ 1–1.5 h</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="step-8-stages-2-3-exactly-one-hit-and-a-sha-256-verified-rom" id="step-8-stages-23-exactly-one-hit-and-a-sha-256-verified-rom">Step 8 — Stages 2+3: exactly one hit, and a SHA-256-verified ROM<a class="anchor" href="#step-8-stages-2-3-exactly-one-hit-and-a-sha-256-verified-rom" aria-label="Link to this section">#</a></h2>
+<p>For this writeup we re-ran the brute-force on the slice <code>m0=2, m1=16</code> (6.07 × 10¹⁰ tuples, 1/48 of the space). It took 123.0 s on 8 cores, and the full sweep extrapolates to roughly 1–1.5 h. It prints <strong>one</strong> hit. <code>stage3_rebuild.py</code> regenerates all 1020 masks from those 17, XORs them out, and the repaired data hashes <strong>exactly</strong> to the header's SHA-256. <code>corrupt</code> now accepts <code>fixed.nte</code> as "the original rom".</p>
+<figure><a href="./screenshots/step_08_mask_bruteforce.png" target="_blank" rel="noopener"><img src="./screenshots/step_08_mask_bruteforce.png" alt="Figure 8 — Live brute-force hit and ROM repair" decoding="async"></a><figcaption><b>Figure 8.</b> Live brute-force hit, then ROM repair: fixed data SHA-256 == header, and corrupt accepts the repaired ROM.</figcaption></figure>
+
+<p>The 17 recovered direct masks are <code>f(encflag[i])</code>. <code>f</code> is many-to-one, so they do <strong>not</strong> pin down <code>encflag</code>:</p>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>i</th>
+<th>0</th>
+<th>1</th>
+<th>2</th>
+<th>3</th>
+<th>4</th>
+<th>5</th>
+<th>6</th>
+<th>7</th>
+<th>8</th>
+<th>9</th>
+<th>10</th>
+<th>11</th>
+<th>12</th>
+<th>13</th>
+<th>14</th>
+<th>15</th>
+<th>16</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>mask</td>
+<td>2</td>
+<td>16</td>
+<td>100</td>
+<td>112</td>
+<td>128</td>
+<td>140</td>
+<td>49</td>
+<td>13</td>
+<td>81</td>
+<td>84</td>
+<td>49</td>
+<td>13</td>
+<td>194</td>
+<td>98</td>
+<td>97</td>
+<td>1</td>
+<td>112</td>
+</tr>
+<tr>
+<td>preimages</td>
+<td>8</td>
+<td>14</td>
+<td>4</td>
+<td>4</td>
+<td>8</td>
+<td>2</td>
+<td>4</td>
+<td>4</td>
+<td>6</td>
+<td>6</td>
+<td>4</td>
+<td>4</td>
+<td>2</td>
+<td>2</td>
+<td>4</td>
+<td>14</td>
+<td>4</td>
+</tr>
+</tbody>
+</table></div>
+<p>That leaves about 2.4 × 10¹¹ possible <code>encflag</code> values and no key, so we have to attack the VM's encryption itself.</p>
+<h2 id="step-9-stage-4-anti-debug-and-recovering-the-time-key" id="step-9-stage-4-anti-debug-and-recovering-the-time-key">Step 9 — Stage 4: anti-debug, and recovering the time() key<a class="anchor" href="#step-9-stage-4-anti-debug-and-recovering-the-time-key" aria-label="Link to this section">#</a></h2>
+<p>The 17 masks are <code>f(encflag[i])</code>, so the next target is how the repaired VM produces <code>encflag</code>. Running <code>vm fixed.nte</code> with a <code>flag.txt</code> writes an <code>encflag</code> file, but:</p>
+<ul>
+<li><strong>Anti-debug.</strong> fcn.0040346a reads <code>TracerPid:</code> from <code>/proc/self/status</code> and calls <code>ptrace(PTRACE_TRACEME)</code> twice. Under <code>ltrace</code> the VM exits without writing any <code>encflag</code>, so attaching a tracer is a dead end. We hook libc with <code>LD_PRELOAD</code> instead, which needs no tracer.</li>
+<li><strong>Time-keyed.</strong> The ciphertext depends on <code>time()</code>. Changing the clock by one second changes everything.</li>
+</ul>
+<p>We know <code>f(enc("nite{"))</code> must equal the first five recovered masks <code>[2,16,100,112,128]</code>. <code>fsrv.so</code> is an <code>LD_PRELOAD</code> fork-server. Its constructor runs before <code>main</code> and forks one child per candidate timestamp, with <code>time()</code> hooked. It then checks the five masks. Eight workers sweep a 13-day window, 2026-11-12 → 2026-11-25 UTC (1 123 200 candidates, 536 s) and find <strong>one</strong> timestamp: <code>1795326274</code> = 2026-11-22 05:44:34 UTC (11:14:34 IST).</p>
+<figure><a href="./screenshots/step_09_time_seed.png" target="_blank" rel="noopener"><img src="./screenshots/step_09_time_seed.png" alt="Figure 9 — ltrace trips the anti-debug, and the fork-server finds the seed" decoding="async"></a><figcaption><b>Figure 9.</b> Under ltrace the VM bails (no encflag). With time() hooked, one second changes the ciphertext. The fork-server scan finds the single matching timestamp.</figcaption></figure>
+
+<h2 id="step-10-stage-5-the-vm-as-a-chained-cipher-oracle" id="step-10-stage-5-the-vm-as-a-chained-cipher-oracle">Step 10 — Stage 5: the VM as a chained-cipher oracle<a class="anchor" href="#step-10-stage-5-the-vm-as-a-chained-cipher-oracle" aria-label="Link to this section">#</a></h2>
+<p>Experiments with <code>time()</code> fixed show that <code>enc[i]</code> depends on <code>flag[0..i]</code> only. Changing byte <em>k</em> changes ciphertext bytes ≥ <em>k</em> and leaves earlier bytes alone. So we extend the flag one character at a time and keep every character with <code>f(enc[i]) == mask[i]</code>. Because <code>f</code> is many-to-one, several branches survive. <code>flag.sha256</code> breaks the tie at the end.</p>
+<figure><a href="./screenshots/step_10_solver_logic.png" target="_blank" rel="noopener"><img src="./screenshots/step_10_solver_logic.png" alt="Figure 10 — stage5_flag.py" decoding="async"></a><figcaption><b>Figure 10.</b> <code>stage5_flag.py</code>: depth-first search driven by the real VM binary, with SHA-256 as the final judge.</figcaption></figure>
+
+<h2 id="step-11-the-flag-and-a-full-circle-proof" id="step-11-the-flag-and-a-full-circle-proof">Step 11 — The flag, and a full-circle proof<a class="anchor" href="#step-11-the-flag-and-a-full-circle-proof" aria-label="Link to this section">#</a></h2>
+<p>The DFS makes 30,075 oracle calls and keeps 240 mask-consistent candidates. Exactly one matches <code>flag.sha256</code>: <strong><code>nite{Bru71n_4w4y}</code></strong>. As a final check we feed the repaired ROM and our <code>encflag</code> back into the author's own <code>corrupt</code> tool. The output is <strong>byte-for-byte identical</strong> to the shipped <code>brokenrom.nte</code>, which confirms every stage of the solve end to end.</p>
+<figure><a href="./screenshots/step_11_flag.png" target="_blank" rel="noopener"><img src="./screenshots/step_11_flag.png" alt="Figure 11 — Live flag recovery and full-circle proof" decoding="async"></a><figcaption><b>Figure 11.</b> Live flag recovery, SHA-256 match, and corrupt(fixed.nte, encflag) == brokenrom.nte.</figcaption></figure>
+
+<h2 id="flag" id="flag">Flag<a class="anchor" href="#flag" aria-label="Link to this section">#</a></h2>
+<p><strong><code>nite{Bru71n_4w4y}</code></strong> → <code>printf '%s' 'nite{Bru71n_4w4y}' | sha256sum</code> = <code>dac067921f749e7519a2c522922bf8313e8f63d178ccedddda1de9d7bc72f01e</code> ✔ (matches <code>flag.sha256</code>)</p>
+<h2 id="key-takeaways" id="key-takeaways">Key takeaways<a class="anchor" href="#key-takeaways" aria-label="Link to this section">#</a></h2>
+<ul>
+<li><strong>Integrity data is a side channel.</strong> A checksum or parity that the attacker leaves intact is a clean witness of the original data. Here 510 bytes of nibble parity leaked 4 bits of every mask.</li>
+<li><strong>Seeded PRNG streams are only as strong as their seed.</strong> 1003 "random" masks collapse to 17 unknowns. A long, cheap filter (each step kills ~88% of wrong seeds) makes a 2^41 search practical.</li>
+<li><strong>Reuse the target's own code as an oracle.</strong> We never re-implemented the VM's cipher. An <code>LD_PRELOAD</code> time hook plus a fork-server constructor turned the binary into a fast and correct oracle, and it also side-stepped the <code>ptrace</code>/TracerPid anti-debug.</li>
+<li><strong>Close the loop.</strong> Running the author's <code>corrupt</code> on our answer and getting the exact handout ROM back proves the result instead of hoping the flag is right.</li>
+</ul>
+<hr />
+<h2 id="appendix-full-solver-source" id="appendix-full-solver-source">Appendix — Full solver source<a class="anchor" href="#appendix-full-solver-source" aria-label="Link to this section">#</a></h2>
+<p>Everything lives in <code>solver/</code>. <code>./solve.sh</code> builds the shims, runs all six stages and ends by printing the flag. <code>./solve.sh --full</code> sweeps the whole 2^41 space instead of the demo slice.</p>
+<h3 id="solve-sh" id="solvesh">solve.sh<a class="anchor" href="#solve-sh" aria-label="Link to this section">#</a></h3>
+<p><em>Orchestrates every stage</em></p>
+<div class="hl"><pre><span></span><code><span class="ch">#!/bin/bash</span>
+<span class="c1"># Broken Rom (niteCTF 2026) - full reproducible solve.  R0W8L / KernelKittens</span>
+<span class="c1">#   ./solve.sh          -&gt; quick mode: brute only the slice m0=2,m1=16 (~2 min on 8 cores; whole run ~15 min)</span>
+<span class="c1">#   ./solve.sh --full   -&gt; sweep the whole 2^41 mask space (~1-1.5 h on 8 cores; GPU: gbrute.hip)</span>
+<span class="nb">set</span><span class="w"> </span>-e<span class="p">;</span><span class="w"> </span><span class="nb">cd</span><span class="w"> </span><span class="s2">"</span><span class="k">$(</span>dirname<span class="w"> </span><span class="s2">"</span><span class="nv">$0</span><span class="s2">"</span><span class="k">)</span><span class="s2">"</span>
+gcc<span class="w"> </span>-shared<span class="w"> </span>-fPIC<span class="w"> </span>-O2<span class="w"> </span>-Wl,--version-script<span class="o">=</span>shim.map<span class="w"> </span>-Wl,-soname,libcrypto.so.4<span class="w"> </span>-o<span class="w"> </span>libcrypto.so.4<span class="w"> </span>sha256_shim.c
+gcc<span class="w"> </span>-shared<span class="w"> </span>-fPIC<span class="w"> </span>-O2<span class="w"> </span>-o<span class="w"> </span>ftime.so<span class="w"> </span>ftime.c<span class="p">;</span><span class="w"> </span>gcc<span class="w"> </span>-shared<span class="w"> </span>-fPIC<span class="w"> </span>-O2<span class="w"> </span>-o<span class="w"> </span>fsrv.so<span class="w"> </span>fsrv.c
+<span class="nb">echo</span><span class="w"> </span><span class="s2">"== stage 1: parity leak"</span><span class="p">;</span><span class="w">  </span>python3<span class="w"> </span>stage1_parity.py<span class="w"> </span>brokenrom.nte
+gcc<span class="w"> </span>-O3<span class="w"> </span>-march<span class="o">=</span>native<span class="w"> </span>-fopenmp<span class="w"> </span>-o<span class="w"> </span>mask_brute<span class="w"> </span>mask_brute.c
+<span class="nb">echo</span><span class="w"> </span><span class="s2">"== stage 2: mask brute-force"</span>
+<span class="k">if</span><span class="w"> </span><span class="o">[</span><span class="w"> </span><span class="s2">"</span><span class="nv">$1</span><span class="s2">"</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"--full"</span><span class="w"> </span><span class="o">]</span><span class="p">;</span><span class="w"> </span><span class="k">then</span><span class="w"> </span><span class="nv">OUT</span><span class="o">=</span><span class="k">$(</span>./mask_brute<span class="k">)</span><span class="p">;</span><span class="w"> </span><span class="k">else</span><span class="w"> </span><span class="nv">OUT</span><span class="o">=</span><span class="k">$(</span>./mask_brute<span class="w"> </span><span class="m">2</span>,16<span class="k">)</span><span class="p">;</span><span class="w"> </span><span class="k">fi</span><span class="p">;</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span><span class="s2">"</span><span class="nv">$OUT</span><span class="s2">"</span>
+<span class="nv">MASKS</span><span class="o">=</span><span class="k">$(</span><span class="nb">echo</span><span class="w"> </span><span class="s2">"</span><span class="nv">$OUT</span><span class="s2">"</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span><span class="s1">'\[HIT\]'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>head<span class="w"> </span>-1<span class="w"> </span><span class="p">|</span><span class="w"> </span>sed<span class="w"> </span><span class="s1">'s/.*masks: //; s/ /,/g'</span><span class="k">)</span>
+<span class="nb">echo</span><span class="w"> </span><span class="s2">"== stage 3: repair ROM"</span><span class="p">;</span><span class="w">   </span>python3<span class="w"> </span>stage3_rebuild.py<span class="w"> </span><span class="s2">"</span><span class="nv">$MASKS</span><span class="s2">"</span>
+<span class="nb">echo</span><span class="w"> </span><span class="s2">"== stage 4: time() scan"</span><span class="p">;</span><span class="w">  </span><span class="nv">T</span><span class="o">=</span><span class="k">$(</span>./stage4_timescan.sh<span class="w"> </span><span class="m">1794441600</span><span class="w"> </span><span class="m">1795564800</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>tee<span class="w"> </span>/dev/stderr<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-o<span class="w"> </span><span class="s1">'[0-9]\{10\}$'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>tail<span class="w"> </span>-1<span class="k">)</span>
+<span class="nb">echo</span><span class="w"> </span><span class="s2">"== stage 5: flag"</span><span class="p">;</span><span class="w">         </span>python3<span class="w"> </span>stage5_flag.py<span class="w"> </span><span class="s2">"</span><span class="nv">$T</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="nv">$MASKS</span><span class="s2">"</span>
+<span class="nb">echo</span><span class="w"> </span><span class="s2">"== stage 6: full circle"</span><span class="p">;</span><span class="w">  </span><span class="nv">LD_LIBRARY_PATH</span><span class="o">=</span>.<span class="w"> </span>./corrupt<span class="w"> </span>fixed.nte<span class="w"> </span>encflag<span class="w"> </span>rebuilt.nte<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>cmp<span class="w"> </span>rebuilt.nte<span class="w"> </span>brokenrom.nte<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span><span class="s2">"IDENTICAL - flag: </span><span class="k">$(</span>cat<span class="w"> </span>flag.txt<span class="k">)</span><span class="s2">"</span>
+</code></pre></div>
+
+<h3 id="sha256-shim-c" id="sha256_shimc">sha256_shim.c<a class="anchor" href="#sha256-shim-c" aria-label="Link to this section">#</a></h3>
+<p><em>libcrypto.so.4 compatibility shim (build: gcc -shared -fPIC -Wl,--version-script=shim.map)</em></p>
+<div class="hl"><pre><span></span><code><span class="c1">// vm/corrupt link against "libcrypto.so.4" (OPENSSL_4.0.0) which distros don't ship yet.</span>
+<span class="c1">// Tiny shim exporting SHA256@OPENSSL_4.0.0 that forwards to the system libcrypto.so.3.</span>
+<span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;stddef.h&gt;</span>
+<span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;dlfcn.h&gt;</span>
+<span class="k">typedef</span><span class="w"> </span><span class="kt">unsigned</span><span class="w"> </span><span class="kt">char</span><span class="o">*</span><span class="p">(</span><span class="o">*</span><span class="n">fn</span><span class="p">)(</span><span class="k">const</span><span class="w"> </span><span class="kt">unsigned</span><span class="w"> </span><span class="kt">char</span><span class="o">*</span><span class="p">,</span><span class="kt">size_t</span><span class="p">,</span><span class="kt">unsigned</span><span class="w"> </span><span class="kt">char</span><span class="o">*</span><span class="p">);</span>
+<span class="kt">unsigned</span><span class="w"> </span><span class="kt">char</span><span class="w"> </span><span class="o">*</span><span class="nf">SHA256</span><span class="p">(</span><span class="k">const</span><span class="w"> </span><span class="kt">unsigned</span><span class="w"> </span><span class="kt">char</span><span class="w"> </span><span class="o">*</span><span class="n">d</span><span class="p">,</span><span class="w"> </span><span class="kt">size_t</span><span class="w"> </span><span class="n">n</span><span class="p">,</span><span class="w"> </span><span class="kt">unsigned</span><span class="w"> </span><span class="kt">char</span><span class="w"> </span><span class="o">*</span><span class="n">md</span><span class="p">){</span>
+<span class="w">  </span><span class="k">static</span><span class="w"> </span><span class="n">fn</span><span class="w"> </span><span class="n">r</span><span class="o">=</span><span class="mi">0</span><span class="p">;</span><span class="w"> </span><span class="k">if</span><span class="p">(</span><span class="o">!</span><span class="n">r</span><span class="p">){</span><span class="kt">void</span><span class="o">*</span><span class="n">h</span><span class="o">=</span><span class="n">dlopen</span><span class="p">(</span><span class="s">"libcrypto.so.3"</span><span class="p">,</span><span class="n">RTLD_NOW</span><span class="p">);</span><span class="w"> </span><span class="n">r</span><span class="o">=</span><span class="p">(</span><span class="n">fn</span><span class="p">)</span><span class="n">dlsym</span><span class="p">(</span><span class="n">h</span><span class="p">,</span><span class="s">"SHA256"</span><span class="p">);}</span><span class="w"> </span><span class="k">return</span><span class="w"> </span><span class="n">r</span><span class="p">(</span><span class="n">d</span><span class="p">,</span><span class="n">n</span><span class="p">,</span><span class="n">md</span><span class="p">);}</span>
+</code></pre></div>
+
+<h3 id="common-py" id="commonpy">common.py<a class="anchor" href="#common-py" aria-label="Link to this section">#</a></h3>
+<p><em>ROM parser + exact re-implementation of corrupt (f, FNV-1a, splitmix64, PCG64)</em></p>
+<div class="hl"><pre><span></span><code><span class="c1"># Shared helpers for the Broken Rom solver (niteCTF 2026) - R0W8L / KernelKittens</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">hashlib</span><span class="o">,</span><span class="w"> </span><span class="nn">struct</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">f</span><span class="p">(</span><span class="n">x</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""The corrupt tool's byte-&gt;mask map: XOR of three one-hot bits (popcount 1 or 3)."""</span>
+    <span class="k">return</span> <span class="p">((</span><span class="mi">1</span> <span class="o">&lt;&lt;</span> <span class="p">((</span><span class="mi">2</span><span class="o">*</span><span class="n">x</span><span class="p">)</span> <span class="o">&amp;</span> <span class="mi">6</span><span class="p">))</span> <span class="o">^</span> <span class="p">(</span><span class="mi">1</span> <span class="o">&lt;&lt;</span> <span class="p">((</span><span class="n">x</span> <span class="o">&gt;&gt;</span> <span class="mi">2</span><span class="p">)</span> <span class="o">&amp;</span> <span class="mi">7</span><span class="p">))</span> <span class="o">^</span> <span class="p">(</span><span class="mi">1</span> <span class="o">&lt;&lt;</span> <span class="p">(</span><span class="n">x</span> <span class="o">&gt;&gt;</span> <span class="mi">5</span><span class="p">)))</span> <span class="o">&amp;</span> <span class="mh">0xFF</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">parse_rom</span><span class="p">(</span><span class="n">path</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""nite | sha256(data) | parity[ (2L-80)/6 ] | entry(4) | data[ (2L-80)/3 ]"""</span>
+    <span class="n">b</span> <span class="o">=</span> <span class="nb">open</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="s1">'rb'</span><span class="p">)</span><span class="o">.</span><span class="n">read</span><span class="p">()</span>
+    <span class="k">assert</span> <span class="n">b</span><span class="p">[:</span><span class="mi">4</span><span class="p">]</span> <span class="o">==</span> <span class="sa">b</span><span class="s1">'nite'</span><span class="p">,</span> <span class="s1">'bad magic'</span>
+    <span class="n">L</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="n">b</span><span class="p">)</span>
+    <span class="n">np_</span> <span class="o">=</span> <span class="p">(</span><span class="mi">2</span><span class="o">*</span><span class="n">L</span> <span class="o">-</span> <span class="mi">80</span><span class="p">)</span> <span class="o">//</span> <span class="mi">6</span>          <span class="c1"># parity section length  (510 for L=1570)</span>
+    <span class="n">nd</span>  <span class="o">=</span> <span class="p">(</span><span class="mi">2</span><span class="o">*</span><span class="n">L</span> <span class="o">-</span> <span class="mi">80</span><span class="p">)</span> <span class="o">//</span> <span class="mi">3</span>          <span class="c1"># data / bytecode length (1020)</span>
+    <span class="n">rom</span> <span class="o">=</span> <span class="nb">dict</span><span class="p">(</span><span class="n">raw</span><span class="o">=</span><span class="n">b</span><span class="p">,</span> <span class="n">magic</span><span class="o">=</span><span class="n">b</span><span class="p">[:</span><span class="mi">4</span><span class="p">],</span> <span class="n">sha</span><span class="o">=</span><span class="n">b</span><span class="p">[</span><span class="mi">4</span><span class="p">:</span><span class="mi">36</span><span class="p">],</span> <span class="n">parity</span><span class="o">=</span><span class="n">b</span><span class="p">[</span><span class="mi">36</span><span class="p">:</span><span class="mi">36</span><span class="o">+</span><span class="n">np_</span><span class="p">],</span>
+               <span class="n">entry</span><span class="o">=</span><span class="n">b</span><span class="p">[</span><span class="mi">36</span><span class="o">+</span><span class="n">np_</span><span class="p">:</span><span class="mi">40</span><span class="o">+</span><span class="n">np_</span><span class="p">],</span> <span class="n">data</span><span class="o">=</span><span class="n">b</span><span class="p">[</span><span class="mi">40</span><span class="o">+</span><span class="n">np_</span><span class="p">:</span><span class="mi">40</span><span class="o">+</span><span class="n">np_</span><span class="o">+</span><span class="n">nd</span><span class="p">],</span> <span class="n">data_off</span><span class="o">=</span><span class="mi">40</span><span class="o">+</span><span class="n">np_</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">rom</span>
+
+<span class="n">MASK64</span> <span class="o">=</span> <span class="p">(</span><span class="mi">1</span> <span class="o">&lt;&lt;</span> <span class="mi">64</span><span class="p">)</span> <span class="o">-</span> <span class="mi">1</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">splitmix64</span><span class="p">(</span><span class="n">state</span><span class="p">):</span>
+    <span class="n">state</span> <span class="o">=</span> <span class="p">(</span><span class="n">state</span> <span class="o">+</span> <span class="mh">0x9E3779B97F4A7C15</span><span class="p">)</span> <span class="o">&amp;</span> <span class="n">MASK64</span>
+    <span class="n">z</span> <span class="o">=</span> <span class="n">state</span>
+    <span class="n">z</span> <span class="o">=</span> <span class="p">((</span><span class="n">z</span> <span class="o">^</span> <span class="p">(</span><span class="n">z</span> <span class="o">&gt;&gt;</span> <span class="mi">30</span><span class="p">))</span> <span class="o">*</span> <span class="mh">0xBF58476D1CE4E5B9</span><span class="p">)</span> <span class="o">&amp;</span> <span class="n">MASK64</span>
+    <span class="n">z</span> <span class="o">=</span> <span class="p">((</span><span class="n">z</span> <span class="o">^</span> <span class="p">(</span><span class="n">z</span> <span class="o">&gt;&gt;</span> <span class="mi">27</span><span class="p">))</span> <span class="o">*</span> <span class="mh">0x94D049BB133111EB</span><span class="p">)</span> <span class="o">&amp;</span> <span class="n">MASK64</span>
+    <span class="k">return</span> <span class="n">state</span><span class="p">,</span> <span class="n">z</span> <span class="o">^</span> <span class="p">(</span><span class="n">z</span> <span class="o">&gt;&gt;</span> <span class="mi">31</span><span class="p">)</span>
+
+<span class="n">PCG_MULT</span> <span class="o">=</span> <span class="p">(</span><span class="mh">0x2360ED051FC65DA4</span> <span class="o">&lt;&lt;</span> <span class="mi">64</span><span class="p">)</span> <span class="o">|</span> <span class="mh">0x4385DF649FCCF645</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">pcg64_xslrr</span><span class="p">(</span><span class="n">st</span><span class="p">):</span>
+    <span class="n">hi</span><span class="p">,</span> <span class="n">lo</span> <span class="o">=</span> <span class="n">st</span> <span class="o">&gt;&gt;</span> <span class="mi">64</span><span class="p">,</span> <span class="n">st</span> <span class="o">&amp;</span> <span class="n">MASK64</span>
+    <span class="n">x</span><span class="p">,</span> <span class="n">r</span> <span class="o">=</span> <span class="n">hi</span> <span class="o">^</span> <span class="n">lo</span><span class="p">,</span> <span class="n">hi</span> <span class="o">&gt;&gt;</span> <span class="mi">58</span>
+    <span class="k">return</span> <span class="p">((</span><span class="n">x</span> <span class="o">&gt;&gt;</span> <span class="n">r</span><span class="p">)</span> <span class="o">|</span> <span class="p">(</span><span class="n">x</span> <span class="o">&lt;&lt;</span> <span class="p">((</span><span class="mi">64</span> <span class="o">-</span> <span class="n">r</span><span class="p">)</span> <span class="o">&amp;</span> <span class="mi">63</span><span class="p">)))</span> <span class="o">&amp;</span> <span class="n">MASK64</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">fnv1a</span><span class="p">(</span><span class="n">masks</span><span class="p">):</span>
+    <span class="n">h</span> <span class="o">=</span> <span class="mh">0xCBF29CE484222325</span>
+    <span class="k">for</span> <span class="n">m</span> <span class="ow">in</span> <span class="n">masks</span><span class="p">:</span>
+        <span class="n">h</span> <span class="o">=</span> <span class="p">((</span><span class="n">h</span> <span class="o">^</span> <span class="n">m</span><span class="p">)</span> <span class="o">*</span> <span class="mh">0x100000001B3</span><span class="p">)</span> <span class="o">&amp;</span> <span class="n">MASK64</span>
+    <span class="k">return</span> <span class="n">h</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">stream_masks</span><span class="p">(</span><span class="n">direct</span><span class="p">,</span> <span class="n">n_total</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Re-implements corrupt: 17 direct masks, then n_total-17 masks from the PCG64 stream."""</span>
+    <span class="n">s</span> <span class="o">=</span> <span class="n">fnv1a</span><span class="p">(</span><span class="n">direct</span><span class="p">)</span>
+    <span class="n">s</span><span class="p">,</span> <span class="n">s1</span> <span class="o">=</span> <span class="n">splitmix64</span><span class="p">(</span><span class="n">s</span><span class="p">);</span> <span class="n">s</span><span class="p">,</span> <span class="n">s2</span> <span class="o">=</span> <span class="n">splitmix64</span><span class="p">(</span><span class="n">s</span><span class="p">);</span> <span class="n">s</span><span class="p">,</span> <span class="n">s3</span> <span class="o">=</span> <span class="n">splitmix64</span><span class="p">(</span><span class="n">s</span><span class="p">);</span> <span class="n">s</span><span class="p">,</span> <span class="n">s4</span> <span class="o">=</span> <span class="n">splitmix64</span><span class="p">(</span><span class="n">s</span><span class="p">)</span>
+    <span class="n">st</span><span class="p">,</span> <span class="n">inc</span> <span class="o">=</span> <span class="p">(</span><span class="n">s1</span> <span class="o">&lt;&lt;</span> <span class="mi">64</span><span class="p">)</span> <span class="o">|</span> <span class="n">s2</span><span class="p">,</span> <span class="p">(</span><span class="n">s3</span> <span class="o">&lt;&lt;</span> <span class="mi">64</span><span class="p">)</span> <span class="o">|</span> <span class="p">(</span><span class="n">s4</span> <span class="o">|</span> <span class="mi">1</span><span class="p">)</span>
+    <span class="n">out</span> <span class="o">=</span> <span class="nb">list</span><span class="p">(</span><span class="n">direct</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">direct</span><span class="p">),</span> <span class="n">n_total</span><span class="p">):</span>
+        <span class="n">o</span> <span class="o">=</span> <span class="n">pcg64_xslrr</span><span class="p">(</span><span class="n">st</span><span class="p">)</span>                      <span class="c1"># output of the *current* state ...</span>
+        <span class="n">st</span> <span class="o">=</span> <span class="p">(</span><span class="n">st</span> <span class="o">*</span> <span class="n">PCG_MULT</span> <span class="o">+</span> <span class="n">inc</span><span class="p">)</span> <span class="o">&amp;</span> <span class="p">((</span><span class="mi">1</span> <span class="o">&lt;&lt;</span> <span class="mi">128</span><span class="p">)</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span>   <span class="c1"># ... then advance</span>
+        <span class="n">out</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">f</span><span class="p">((</span><span class="n">o</span> <span class="o">&gt;&gt;</span> <span class="mi">32</span><span class="p">)</span> <span class="o">&amp;</span> <span class="mh">0xFF</span><span class="p">))</span>
+    <span class="k">return</span> <span class="n">out</span>
+</code></pre></div>
+
+<h3 id="stage1-parity-py" id="stage1_paritypy">stage1_parity.py<a class="anchor" href="#stage1-parity-py" aria-label="Link to this section">#</a></h3>
+<p><em>Stage 1: parity leak -&gt; DIFF[]</em></p>
+<div class="hl"><pre><span></span><code><span class="ch">#!/usr/bin/env python3</span>
+<span class="sd">"""Stage 1 - abuse the ROM's own integrity section to learn the low nibble of every corruption mask.</span>
+
+<span class="sd">vm (fcn.00402849 / fcn.00402786) checks:   parity == pack_low_nibbles( delta3(data) )</span>
+<span class="sd">where delta3(d)[i] = d[i] ^ d[i-3]  (i &gt;= 3)  and pack stores one 4-bit nibble per data byte.</span>
+<span class="sd">corrupt only touches the data section, never the parity section -&gt; the parity is a clean witness.</span>
+<span class="sd">"""</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">sys</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">common</span><span class="w"> </span><span class="kn">import</span> <span class="n">parse_rom</span><span class="p">,</span> <span class="n">f</span>
+<span class="n">rom</span> <span class="o">=</span> <span class="n">parse_rom</span><span class="p">(</span><span class="n">sys</span><span class="o">.</span><span class="n">argv</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">sys</span><span class="o">.</span><span class="n">argv</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">1</span> <span class="k">else</span> <span class="s1">'brokenrom.nte'</span><span class="p">)</span>
+<span class="n">par</span><span class="p">,</span> <span class="n">data</span> <span class="o">=</span> <span class="n">rom</span><span class="p">[</span><span class="s1">'parity'</span><span class="p">],</span> <span class="n">rom</span><span class="p">[</span><span class="s1">'data'</span><span class="p">]</span>
+<span class="n">nib</span> <span class="o">=</span> <span class="p">[(</span><span class="n">par</span><span class="p">[</span><span class="n">i</span> <span class="o">//</span> <span class="mi">2</span><span class="p">]</span> <span class="o">&gt;&gt;</span> <span class="p">(</span><span class="mi">4</span> <span class="o">*</span> <span class="p">(</span><span class="n">i</span> <span class="o">%</span> <span class="mi">2</span><span class="p">)))</span> <span class="o">&amp;</span> <span class="mh">0xF</span> <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">2</span> <span class="o">*</span> <span class="nb">len</span><span class="p">(</span><span class="n">par</span><span class="p">))]</span>   <span class="c1"># low nibble first</span>
+<span class="n">orig_lo</span> <span class="o">=</span> <span class="p">[]</span>
+<span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">data</span><span class="p">)):</span>            <span class="c1"># undo the 3-byte delta on the nibble stream</span>
+    <span class="n">orig_lo</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">nib</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="k">if</span> <span class="n">i</span> <span class="o">&lt;</span> <span class="mi">3</span> <span class="k">else</span> <span class="n">nib</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="o">^</span> <span class="n">orig_lo</span><span class="p">[</span><span class="n">i</span> <span class="o">-</span> <span class="mi">3</span><span class="p">])</span>
+<span class="n">diff</span> <span class="o">=</span> <span class="p">[(</span><span class="n">data</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="o">&amp;</span> <span class="mh">0xF</span><span class="p">)</span> <span class="o">^</span> <span class="n">orig_lo</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">data</span><span class="p">))]</span>   <span class="c1"># low nibble of each XOR mask</span>
+<span class="n">bad</span> <span class="o">=</span> <span class="nb">sum</span><span class="p">(</span><span class="mi">1</span> <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">3</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="n">data</span><span class="p">))</span> <span class="k">if</span> <span class="p">((</span><span class="n">data</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="o">^</span> <span class="n">data</span><span class="p">[</span><span class="n">i</span><span class="o">-</span><span class="mi">3</span><span class="p">])</span> <span class="o">&amp;</span> <span class="mh">0xF</span><span class="p">)</span> <span class="o">!=</span> <span class="n">nib</span><span class="p">[</span><span class="n">i</span><span class="p">])</span>
+<span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s1">'[+] parity section  : </span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="n">par</span><span class="p">)</span><span class="si">}</span><span class="s1"> bytes -&gt; </span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="n">nib</span><span class="p">)</span><span class="si">}</span><span class="s1"> nibbles (1 per data byte)'</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s1">'[+] data section    : </span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="n">data</span><span class="p">)</span><span class="si">}</span><span class="s1"> bytes, parity-violating positions: </span><span class="si">{</span><span class="n">bad</span><span class="si">}</span><span class="s1">'</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s1">'[+] mask low nibbles: </span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="n">diff</span><span class="p">)</span><span class="si">}</span><span class="s1"> recovered  (first 17: </span><span class="si">{</span><span class="n">diff</span><span class="p">[:</span><span class="mi">17</span><span class="p">]</span><span class="si">}</span><span class="s1">)'</span><span class="p">)</span>
+<span class="n">img</span> <span class="o">=</span> <span class="nb">sorted</span><span class="p">({</span><span class="n">f</span><span class="p">(</span><span class="n">x</span><span class="p">)</span> <span class="k">for</span> <span class="n">x</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">256</span><span class="p">)})</span>
+<span class="n">nc</span> <span class="o">=</span> <span class="p">[</span><span class="nb">len</span><span class="p">({</span><span class="n">m</span> <span class="k">for</span> <span class="n">m</span> <span class="ow">in</span> <span class="n">img</span> <span class="k">if</span> <span class="n">m</span> <span class="o">&amp;</span> <span class="mh">0xF</span> <span class="o">==</span> <span class="n">diff</span><span class="p">[</span><span class="n">i</span><span class="p">]})</span> <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">17</span><span class="p">)]</span>
+<span class="n">tot</span> <span class="o">=</span> <span class="mi">1</span>
+<span class="k">for</span> <span class="n">c</span> <span class="ow">in</span> <span class="n">nc</span><span class="p">:</span> <span class="n">tot</span> <span class="o">*=</span> <span class="n">c</span>
+<span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s1">'[+] |image of f|     : </span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="n">img</span><span class="p">)</span><span class="si">}</span><span class="s1"> distinct masks'</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s1">'[+] candidates/byte : </span><span class="si">{</span><span class="n">nc</span><span class="si">}</span><span class="s1">'</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s1">'[+] search space    : </span><span class="si">{</span><span class="n">tot</span><span class="si">:</span><span class="s1">,</span><span class="si">}</span><span class="s1"> (~2^</span><span class="si">{</span><span class="n">tot</span><span class="o">.</span><span class="n">bit_length</span><span class="p">()</span><span class="o">-</span><span class="mi">1</span><span class="si">}</span><span class="s1">) direct-mask tuples'</span><span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">collections</span><span class="w"> </span><span class="kn">import</span> <span class="n">Counter</span>
+<span class="n">cnt</span> <span class="o">=</span> <span class="n">Counter</span><span class="p">(</span><span class="n">f</span><span class="p">(</span><span class="n">x</span><span class="p">)</span> <span class="o">&amp;</span> <span class="mh">0xF</span> <span class="k">for</span> <span class="n">x</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">256</span><span class="p">));</span> <span class="n">pm</span> <span class="o">=</span> <span class="nb">sum</span><span class="p">((</span><span class="n">v</span><span class="o">/</span><span class="mi">256</span><span class="p">)</span><span class="o">**</span><span class="mi">2</span> <span class="k">for</span> <span class="n">v</span> <span class="ow">in</span> <span class="n">cnt</span><span class="o">.</span><span class="n">values</span><span class="p">())</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">math</span>
+<span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s1">'[+] filter          : </span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="n">data</span><span class="p">)</span><span class="o">-</span><span class="mi">17</span><span class="si">}</span><span class="s1"> PCG64 stream nibbles, P(random match)=</span><span class="si">{</span><span class="n">pm</span><span class="si">:</span><span class="s1">.3f</span><span class="si">}</span><span class="s1">/byte -&gt; FP ~ 2^-</span><span class="si">{</span><span class="nb">int</span><span class="p">(</span><span class="o">-</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">data</span><span class="p">)</span><span class="o">-</span><span class="mi">17</span><span class="p">)</span><span class="o">*</span><span class="n">math</span><span class="o">.</span><span class="n">log2</span><span class="p">(</span><span class="n">pm</span><span class="p">))</span><span class="si">}</span><span class="s1">'</span><span class="p">)</span>
+<span class="k">with</span> <span class="nb">open</span><span class="p">(</span><span class="s1">'diff.h'</span><span class="p">,</span> <span class="s1">'w'</span><span class="p">)</span> <span class="k">as</span> <span class="n">fh</span><span class="p">:</span>
+    <span class="n">fh</span><span class="o">.</span><span class="n">write</span><span class="p">(</span><span class="s1">'static const unsigned char DIFF[</span><span class="si">%d</span><span class="s1">]={</span><span class="si">%s</span><span class="s1">};</span><span class="se">\n</span><span class="s1">'</span> <span class="o">%</span> <span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">diff</span><span class="p">),</span> <span class="s1">','</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="nb">map</span><span class="p">(</span><span class="nb">str</span><span class="p">,</span> <span class="n">diff</span><span class="p">))))</span>
+<span class="nb">print</span><span class="p">(</span><span class="s1">'[+] wrote diff.h'</span><span class="p">)</span>
+</code></pre></div>
+
+<h3 id="mask-brute-c" id="mask_brutec">mask_brute.c<a class="anchor" href="#mask-brute-c" aria-label="Link to this section">#</a></h3>
+<p><em>Stage 2: 2^41 mask brute-force (OpenMP)</em></p>
+<div class="hl"><pre><span></span><code><span class="c1">// Stage 2 - brute-force the 17 direct masks (CPU/OpenMP port of our HIP kernel gbrute.hip)</span>
+<span class="c1">// For each candidate tuple: FNV-1a -&gt; splitmix64 x4 -&gt; PCG64 (XSL-RR) and compare the low</span>
+<span class="c1">// nibble of every generated mask with DIFF[17..1019]. Wrong guesses die after ~1 step.</span>
+<span class="c1">// usage: ./mask_brute [m0,m1,...]   (optional fixed prefix = run one outer slice only)</span>
+<span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;stdio.h&gt;</span>
+<span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;stdint.h&gt;</span>
+<span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;stdlib.h&gt;</span>
+<span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;string.h&gt;</span>
+<span class="cp">#ifdef _OPENMP</span>
+<span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;omp.h&gt;</span>
+<span class="cp">#endif</span>
+<span class="cp">#include</span><span class="w"> </span><span class="cpf">"diff.h"</span>
+<span class="k">typedef</span><span class="w"> </span><span class="kt">unsigned</span><span class="w"> </span><span class="kt">__int128</span><span class="w"> </span><span class="n">u128</span><span class="p">;</span>
+<span class="k">static</span><span class="w"> </span><span class="kr">inline</span><span class="w"> </span><span class="kt">int</span><span class="w"> </span><span class="nf">f</span><span class="p">(</span><span class="kt">int</span><span class="w"> </span><span class="n">x</span><span class="p">){</span><span class="k">return</span><span class="w"> </span><span class="p">((</span><span class="mi">1</span><span class="o">&lt;&lt;</span><span class="p">((</span><span class="mi">2</span><span class="o">*</span><span class="n">x</span><span class="p">)</span><span class="o">&amp;</span><span class="mi">6</span><span class="p">))</span><span class="o">^</span><span class="p">(</span><span class="mi">1</span><span class="o">&lt;&lt;</span><span class="p">((</span><span class="n">x</span><span class="o">&gt;&gt;</span><span class="mi">2</span><span class="p">)</span><span class="o">&amp;</span><span class="mi">7</span><span class="p">))</span><span class="o">^</span><span class="p">(</span><span class="mi">1</span><span class="o">&lt;&lt;</span><span class="p">(</span><span class="n">x</span><span class="o">&gt;&gt;</span><span class="mi">5</span><span class="p">)))</span><span class="o">&amp;</span><span class="mh">0xff</span><span class="p">;}</span>
+<span class="k">static</span><span class="w"> </span><span class="kr">inline</span><span class="w"> </span><span class="kt">uint64_t</span><span class="w"> </span><span class="nf">sm</span><span class="p">(</span><span class="kt">uint64_t</span><span class="o">*</span><span class="n">s</span><span class="p">){</span><span class="kt">uint64_t</span><span class="w"> </span><span class="n">z</span><span class="o">=</span><span class="p">(</span><span class="o">*</span><span class="n">s</span><span class="o">+=</span><span class="mh">0x9e3779b97f4a7c15ULL</span><span class="p">);</span>
+<span class="w">  </span><span class="n">z</span><span class="o">=</span><span class="p">(</span><span class="n">z</span><span class="o">^</span><span class="p">(</span><span class="n">z</span><span class="o">&gt;&gt;</span><span class="mi">30</span><span class="p">))</span><span class="o">*</span><span class="mh">0xbf58476d1ce4e5b9ULL</span><span class="p">;</span><span class="w"> </span><span class="n">z</span><span class="o">=</span><span class="p">(</span><span class="n">z</span><span class="o">^</span><span class="p">(</span><span class="n">z</span><span class="o">&gt;&gt;</span><span class="mi">27</span><span class="p">))</span><span class="o">*</span><span class="mh">0x94d049bb133111ebULL</span><span class="p">;</span><span class="w"> </span><span class="k">return</span><span class="w"> </span><span class="n">z</span><span class="o">^</span><span class="p">(</span><span class="n">z</span><span class="o">&gt;&gt;</span><span class="mi">31</span><span class="p">);}</span>
+<span class="k">static</span><span class="w"> </span><span class="kt">int</span><span class="w"> </span><span class="n">cand</span><span class="p">[</span><span class="mi">17</span><span class="p">][</span><span class="mi">8</span><span class="p">],</span><span class="w"> </span><span class="n">nc</span><span class="p">[</span><span class="mi">17</span><span class="p">],</span><span class="w"> </span><span class="n">pre</span><span class="p">[</span><span class="mi">17</span><span class="p">],</span><span class="w"> </span><span class="n">npre</span><span class="o">=</span><span class="mi">0</span><span class="p">;</span>
+<span class="k">static</span><span class="w"> </span><span class="kt">int</span><span class="w"> </span><span class="nf">check</span><span class="p">(</span><span class="kt">uint64_t</span><span class="w"> </span><span class="n">h</span><span class="p">){</span><span class="w">                       </span><span class="c1">// 1003-nibble PCG64 filter</span>
+<span class="w">  </span><span class="kt">uint64_t</span><span class="w"> </span><span class="n">s</span><span class="o">=</span><span class="n">h</span><span class="p">,</span><span class="w"> </span><span class="n">s1</span><span class="o">=</span><span class="n">sm</span><span class="p">(</span><span class="o">&amp;</span><span class="n">s</span><span class="p">),</span><span class="w"> </span><span class="n">s2</span><span class="o">=</span><span class="n">sm</span><span class="p">(</span><span class="o">&amp;</span><span class="n">s</span><span class="p">),</span><span class="w"> </span><span class="n">s3</span><span class="o">=</span><span class="n">sm</span><span class="p">(</span><span class="o">&amp;</span><span class="n">s</span><span class="p">),</span><span class="w"> </span><span class="n">s4</span><span class="o">=</span><span class="n">sm</span><span class="p">(</span><span class="o">&amp;</span><span class="n">s</span><span class="p">);</span>
+<span class="w">  </span><span class="n">u128</span><span class="w"> </span><span class="n">st</span><span class="o">=</span><span class="p">((</span><span class="n">u128</span><span class="p">)</span><span class="n">s1</span><span class="o">&lt;&lt;</span><span class="mi">64</span><span class="p">)</span><span class="o">|</span><span class="n">s2</span><span class="p">,</span><span class="w"> </span><span class="n">inc</span><span class="o">=</span><span class="p">((</span><span class="n">u128</span><span class="p">)</span><span class="n">s3</span><span class="o">&lt;&lt;</span><span class="mi">64</span><span class="p">)</span><span class="o">|</span><span class="p">(</span><span class="n">s4</span><span class="o">|</span><span class="mi">1</span><span class="p">);</span>
+<span class="w">  </span><span class="k">const</span><span class="w"> </span><span class="n">u128</span><span class="w"> </span><span class="n">M</span><span class="o">=</span><span class="p">((</span><span class="n">u128</span><span class="p">)</span><span class="mh">0x2360ed051fc65da4ULL</span><span class="o">&lt;&lt;</span><span class="mi">64</span><span class="p">)</span><span class="o">|</span><span class="mh">0x4385df649fccf645ULL</span><span class="p">;</span>
+<span class="w">  </span><span class="k">for</span><span class="p">(</span><span class="kt">int</span><span class="w"> </span><span class="n">i</span><span class="o">=</span><span class="mi">17</span><span class="p">;</span><span class="n">i</span><span class="o">&lt;</span><span class="mi">1020</span><span class="p">;</span><span class="n">i</span><span class="o">++</span><span class="p">){</span>
+<span class="w">    </span><span class="kt">uint64_t</span><span class="w"> </span><span class="n">H</span><span class="o">=</span><span class="n">st</span><span class="o">&gt;&gt;</span><span class="mi">64</span><span class="p">,</span><span class="w"> </span><span class="n">L</span><span class="o">=</span><span class="p">(</span><span class="kt">uint64_t</span><span class="p">)</span><span class="n">st</span><span class="p">,</span><span class="w"> </span><span class="n">x</span><span class="o">=</span><span class="n">H</span><span class="o">^</span><span class="n">L</span><span class="p">;</span><span class="w"> </span><span class="kt">unsigned</span><span class="w"> </span><span class="n">r</span><span class="o">=</span><span class="n">H</span><span class="o">&gt;&gt;</span><span class="mi">58</span><span class="p">;</span>
+<span class="w">    </span><span class="kt">uint64_t</span><span class="w"> </span><span class="n">o</span><span class="o">=</span><span class="p">(</span><span class="n">x</span><span class="o">&gt;&gt;</span><span class="n">r</span><span class="p">)</span><span class="o">|</span><span class="p">(</span><span class="n">x</span><span class="o">&lt;&lt;</span><span class="p">((</span><span class="mi">64</span><span class="o">-</span><span class="n">r</span><span class="p">)</span><span class="o">&amp;</span><span class="mi">63</span><span class="p">));</span>
+<span class="w">    </span><span class="k">if</span><span class="p">((</span><span class="n">f</span><span class="p">((</span><span class="n">o</span><span class="o">&gt;&gt;</span><span class="mi">32</span><span class="p">)</span><span class="o">&amp;</span><span class="mh">0xff</span><span class="p">)</span><span class="o">&amp;</span><span class="mi">15</span><span class="p">)</span><span class="o">!=</span><span class="n">DIFF</span><span class="p">[</span><span class="n">i</span><span class="p">])</span><span class="w"> </span><span class="k">return</span><span class="w"> </span><span class="mi">0</span><span class="p">;</span>
+<span class="w">    </span><span class="n">st</span><span class="o">=</span><span class="n">st</span><span class="o">*</span><span class="n">M</span><span class="o">+</span><span class="n">inc</span><span class="p">;</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span>
+<span class="p">}</span>
+<span class="k">static</span><span class="w"> </span><span class="kt">long</span><span class="w"> </span><span class="kt">long</span><span class="w"> </span><span class="n">hits</span><span class="o">=</span><span class="mi">0</span><span class="p">;</span>
+<span class="k">static</span><span class="w"> </span><span class="kt">void</span><span class="w"> </span><span class="nf">rec</span><span class="p">(</span><span class="kt">int</span><span class="w"> </span><span class="n">i</span><span class="p">,</span><span class="kt">uint64_t</span><span class="w"> </span><span class="n">h</span><span class="p">,</span><span class="kt">int</span><span class="o">*</span><span class="n">ms</span><span class="p">){</span>
+<span class="w">  </span><span class="k">if</span><span class="p">(</span><span class="n">i</span><span class="o">==</span><span class="mi">17</span><span class="p">){</span><span class="w"> </span><span class="k">if</span><span class="p">(</span><span class="n">check</span><span class="p">(</span><span class="n">h</span><span class="p">)){</span>
+<span class="w">      </span><span class="cp">#pragma omp critical</span>
+<span class="w">      </span><span class="p">{</span><span class="w"> </span><span class="n">printf</span><span class="p">(</span><span class="s">"[HIT] seed=%016llx masks:"</span><span class="p">,(</span><span class="kt">unsigned</span><span class="w"> </span><span class="kt">long</span><span class="w"> </span><span class="kt">long</span><span class="p">)</span><span class="n">h</span><span class="p">);</span>
+<span class="w">        </span><span class="k">for</span><span class="p">(</span><span class="kt">int</span><span class="w"> </span><span class="n">k</span><span class="o">=</span><span class="mi">0</span><span class="p">;</span><span class="n">k</span><span class="o">&lt;</span><span class="mi">17</span><span class="p">;</span><span class="n">k</span><span class="o">++</span><span class="p">)</span><span class="w"> </span><span class="n">printf</span><span class="p">(</span><span class="s">" %d"</span><span class="p">,</span><span class="n">ms</span><span class="p">[</span><span class="n">k</span><span class="p">]);</span><span class="w"> </span><span class="n">printf</span><span class="p">(</span><span class="s">"</span><span class="se">\n</span><span class="s">"</span><span class="p">);</span><span class="w"> </span><span class="n">fflush</span><span class="p">(</span><span class="n">stdout</span><span class="p">);</span><span class="w"> </span><span class="n">hits</span><span class="o">++</span><span class="p">;</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">}</span>
+<span class="w">    </span><span class="k">return</span><span class="p">;</span><span class="w"> </span><span class="p">}</span>
+<span class="w">  </span><span class="k">for</span><span class="p">(</span><span class="kt">int</span><span class="w"> </span><span class="n">k</span><span class="o">=</span><span class="mi">0</span><span class="p">;</span><span class="n">k</span><span class="o">&lt;</span><span class="n">nc</span><span class="p">[</span><span class="n">i</span><span class="p">];</span><span class="n">k</span><span class="o">++</span><span class="p">){</span><span class="w"> </span><span class="n">ms</span><span class="p">[</span><span class="n">i</span><span class="p">]</span><span class="o">=</span><span class="n">cand</span><span class="p">[</span><span class="n">i</span><span class="p">][</span><span class="n">k</span><span class="p">];</span><span class="w"> </span><span class="n">rec</span><span class="p">(</span><span class="n">i</span><span class="o">+</span><span class="mi">1</span><span class="p">,(</span><span class="n">h</span><span class="o">^</span><span class="n">cand</span><span class="p">[</span><span class="n">i</span><span class="p">][</span><span class="n">k</span><span class="p">])</span><span class="o">*</span><span class="mh">0x100000001b3ULL</span><span class="p">,</span><span class="n">ms</span><span class="p">);</span><span class="w"> </span><span class="p">}</span>
+<span class="p">}</span>
+<span class="kt">int</span><span class="w"> </span><span class="nf">main</span><span class="p">(</span><span class="kt">int</span><span class="w"> </span><span class="n">argc</span><span class="p">,</span><span class="kt">char</span><span class="o">**</span><span class="n">argv</span><span class="p">){</span>
+<span class="w">  </span><span class="k">for</span><span class="p">(</span><span class="kt">int</span><span class="w"> </span><span class="n">i</span><span class="o">=</span><span class="mi">0</span><span class="p">;</span><span class="n">i</span><span class="o">&lt;</span><span class="mi">17</span><span class="p">;</span><span class="n">i</span><span class="o">++</span><span class="p">){</span><span class="kt">int</span><span class="w"> </span><span class="n">seen</span><span class="p">[</span><span class="mi">256</span><span class="p">]</span><span class="o">=</span><span class="p">{</span><span class="mi">0</span><span class="p">};</span><span class="n">nc</span><span class="p">[</span><span class="n">i</span><span class="p">]</span><span class="o">=</span><span class="mi">0</span><span class="p">;</span>
+<span class="w">    </span><span class="k">for</span><span class="p">(</span><span class="kt">int</span><span class="w"> </span><span class="n">x</span><span class="o">=</span><span class="mi">0</span><span class="p">;</span><span class="n">x</span><span class="o">&lt;</span><span class="mi">256</span><span class="p">;</span><span class="n">x</span><span class="o">++</span><span class="p">){</span><span class="kt">int</span><span class="w"> </span><span class="n">m</span><span class="o">=</span><span class="n">f</span><span class="p">(</span><span class="n">x</span><span class="p">);</span><span class="w"> </span><span class="k">if</span><span class="p">((</span><span class="n">m</span><span class="o">&amp;</span><span class="mi">15</span><span class="p">)</span><span class="o">==</span><span class="n">DIFF</span><span class="p">[</span><span class="n">i</span><span class="p">]</span><span class="o">&amp;&amp;!</span><span class="n">seen</span><span class="p">[</span><span class="n">m</span><span class="p">]){</span><span class="n">seen</span><span class="p">[</span><span class="n">m</span><span class="p">]</span><span class="o">=</span><span class="mi">1</span><span class="p">;</span><span class="n">cand</span><span class="p">[</span><span class="n">i</span><span class="p">][</span><span class="n">nc</span><span class="p">[</span><span class="n">i</span><span class="p">]</span><span class="o">++</span><span class="p">]</span><span class="o">=</span><span class="n">m</span><span class="p">;}}}</span>
+<span class="w">  </span><span class="k">if</span><span class="p">(</span><span class="n">argc</span><span class="o">&gt;</span><span class="mi">1</span><span class="p">){</span><span class="w"> </span><span class="kt">char</span><span class="o">*</span><span class="n">t</span><span class="o">=</span><span class="n">strtok</span><span class="p">(</span><span class="n">argv</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span><span class="s">","</span><span class="p">);</span><span class="w"> </span><span class="k">while</span><span class="p">(</span><span class="n">t</span><span class="p">){</span><span class="n">pre</span><span class="p">[</span><span class="n">npre</span><span class="o">++</span><span class="p">]</span><span class="o">=</span><span class="n">atoi</span><span class="p">(</span><span class="n">t</span><span class="p">);</span><span class="w"> </span><span class="n">t</span><span class="o">=</span><span class="n">strtok</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span><span class="s">","</span><span class="p">);}</span><span class="w"> </span><span class="p">}</span>
+<span class="w">  </span><span class="kt">uint64_t</span><span class="w"> </span><span class="n">h</span><span class="o">=</span><span class="mh">0xcbf29ce484222325ULL</span><span class="p">;</span><span class="w"> </span><span class="kt">int</span><span class="w"> </span><span class="n">ms0</span><span class="p">[</span><span class="mi">17</span><span class="p">];</span>
+<span class="w">  </span><span class="k">for</span><span class="p">(</span><span class="kt">int</span><span class="w"> </span><span class="n">i</span><span class="o">=</span><span class="mi">0</span><span class="p">;</span><span class="n">i</span><span class="o">&lt;</span><span class="n">npre</span><span class="p">;</span><span class="n">i</span><span class="o">++</span><span class="p">){</span><span class="w"> </span><span class="n">ms0</span><span class="p">[</span><span class="n">i</span><span class="p">]</span><span class="o">=</span><span class="n">pre</span><span class="p">[</span><span class="n">i</span><span class="p">];</span><span class="w"> </span><span class="n">h</span><span class="o">=</span><span class="p">(</span><span class="n">h</span><span class="o">^</span><span class="n">pre</span><span class="p">[</span><span class="n">i</span><span class="p">])</span><span class="o">*</span><span class="mh">0x100000001b3ULL</span><span class="p">;</span><span class="w"> </span><span class="p">}</span>
+<span class="w">  </span><span class="kt">long</span><span class="w"> </span><span class="kt">double</span><span class="w"> </span><span class="n">space</span><span class="o">=</span><span class="mi">1</span><span class="p">;</span><span class="w"> </span><span class="k">for</span><span class="p">(</span><span class="kt">int</span><span class="w"> </span><span class="n">i</span><span class="o">=</span><span class="n">npre</span><span class="p">;</span><span class="n">i</span><span class="o">&lt;</span><span class="mi">17</span><span class="p">;</span><span class="n">i</span><span class="o">++</span><span class="p">)</span><span class="w"> </span><span class="n">space</span><span class="o">*=</span><span class="n">nc</span><span class="p">[</span><span class="n">i</span><span class="p">];</span>
+<span class="w">  </span><span class="n">printf</span><span class="p">(</span><span class="s">"[*] fixed prefix: %d masks, enumerating %.0Lf tuples on %d threads</span><span class="se">\n</span><span class="s">"</span><span class="p">,</span><span class="n">npre</span><span class="p">,</span><span class="n">space</span><span class="p">,</span>
+<span class="cp">#ifdef _OPENMP</span>
+<span class="w">    </span><span class="n">omp_get_max_threads</span><span class="p">()</span>
+<span class="cp">#else</span>
+<span class="w">    </span><span class="mi">1</span>
+<span class="cp">#endif</span>
+<span class="w">  </span><span class="p">);</span><span class="w"> </span><span class="n">fflush</span><span class="p">(</span><span class="n">stdout</span><span class="p">);</span>
+<span class="w">  </span><span class="kt">int</span><span class="w"> </span><span class="n">a</span><span class="o">=</span><span class="n">npre</span><span class="p">,</span><span class="w"> </span><span class="n">b</span><span class="o">=</span><span class="n">npre</span><span class="o">+</span><span class="mi">1</span><span class="p">;</span><span class="w">                              </span><span class="c1">// parallelise over two positions</span>
+<span class="w">  </span><span class="cp">#pragma omp parallel for collapse(2) schedule(dynamic)</span>
+<span class="w">  </span><span class="k">for</span><span class="p">(</span><span class="kt">int</span><span class="w"> </span><span class="n">x</span><span class="o">=</span><span class="mi">0</span><span class="p">;</span><span class="n">x</span><span class="o">&lt;</span><span class="n">nc</span><span class="p">[</span><span class="n">a</span><span class="p">];</span><span class="n">x</span><span class="o">++</span><span class="p">)</span><span class="w"> </span><span class="k">for</span><span class="p">(</span><span class="kt">int</span><span class="w"> </span><span class="n">y</span><span class="o">=</span><span class="mi">0</span><span class="p">;</span><span class="n">y</span><span class="o">&lt;</span><span class="n">nc</span><span class="p">[</span><span class="n">b</span><span class="p">];</span><span class="n">y</span><span class="o">++</span><span class="p">){</span>
+<span class="w">    </span><span class="kt">int</span><span class="w"> </span><span class="n">ms</span><span class="p">[</span><span class="mi">17</span><span class="p">];</span><span class="w"> </span><span class="n">memcpy</span><span class="p">(</span><span class="n">ms</span><span class="p">,</span><span class="n">ms0</span><span class="p">,</span><span class="k">sizeof</span><span class="w"> </span><span class="n">ms</span><span class="p">);</span><span class="w"> </span><span class="n">ms</span><span class="p">[</span><span class="n">a</span><span class="p">]</span><span class="o">=</span><span class="n">cand</span><span class="p">[</span><span class="n">a</span><span class="p">][</span><span class="n">x</span><span class="p">];</span><span class="w"> </span><span class="n">ms</span><span class="p">[</span><span class="n">b</span><span class="p">]</span><span class="o">=</span><span class="n">cand</span><span class="p">[</span><span class="n">b</span><span class="p">][</span><span class="n">y</span><span class="p">];</span>
+<span class="w">    </span><span class="kt">uint64_t</span><span class="w"> </span><span class="n">hh</span><span class="o">=</span><span class="p">(((</span><span class="n">h</span><span class="o">^</span><span class="n">ms</span><span class="p">[</span><span class="n">a</span><span class="p">])</span><span class="o">*</span><span class="mh">0x100000001b3ULL</span><span class="p">)</span><span class="o">^</span><span class="n">ms</span><span class="p">[</span><span class="n">b</span><span class="p">])</span><span class="o">*</span><span class="mh">0x100000001b3ULL</span><span class="p">;</span>
+<span class="w">    </span><span class="n">rec</span><span class="p">(</span><span class="n">b</span><span class="o">+</span><span class="mi">1</span><span class="p">,</span><span class="n">hh</span><span class="p">,</span><span class="n">ms</span><span class="p">);</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="w">  </span><span class="n">printf</span><span class="p">(</span><span class="s">"[*] done, %lld hit(s)</span><span class="se">\n</span><span class="s">"</span><span class="p">,</span><span class="n">hits</span><span class="p">);</span><span class="w"> </span><span class="k">return</span><span class="w"> </span><span class="mi">0</span><span class="p">;</span>
+<span class="p">}</span>
+</code></pre></div>
+
+<h3 id="stage3-rebuild-py" id="stage3_rebuildpy">stage3_rebuild.py<a class="anchor" href="#stage3-rebuild-py" aria-label="Link to this section">#</a></h3>
+<p><em>Stage 3: regenerate masks, repair ROM, verify SHA-256</em></p>
+<div class="hl"><pre><span></span><code><span class="ch">#!/usr/bin/env python3</span>
+<span class="sd">"""Stage 3 - regenerate all 1020 masks from the 17 recovered ones, repair the ROM, verify SHA-256."""</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">sys</span><span class="o">,</span><span class="w"> </span><span class="nn">hashlib</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">common</span><span class="w"> </span><span class="kn">import</span> <span class="n">parse_rom</span><span class="p">,</span> <span class="n">stream_masks</span>
+<span class="n">rom</span> <span class="o">=</span> <span class="n">parse_rom</span><span class="p">(</span><span class="s1">'brokenrom.nte'</span><span class="p">)</span>
+<span class="n">direct</span> <span class="o">=</span> <span class="p">[</span><span class="nb">int</span><span class="p">(</span><span class="n">x</span><span class="p">)</span> <span class="k">for</span> <span class="n">x</span> <span class="ow">in</span> <span class="n">sys</span><span class="o">.</span><span class="n">argv</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="s1">','</span><span class="p">)]</span>
+<span class="n">masks</span> <span class="o">=</span> <span class="n">stream_masks</span><span class="p">(</span><span class="n">direct</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="n">rom</span><span class="p">[</span><span class="s1">'data'</span><span class="p">]))</span>
+<span class="n">fixed</span> <span class="o">=</span> <span class="nb">bytes</span><span class="p">(</span><span class="n">d</span> <span class="o">^</span> <span class="n">m</span> <span class="k">for</span> <span class="n">d</span><span class="p">,</span> <span class="n">m</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="n">rom</span><span class="p">[</span><span class="s1">'data'</span><span class="p">],</span> <span class="n">masks</span><span class="p">))</span>
+<span class="n">out</span> <span class="o">=</span> <span class="n">rom</span><span class="p">[</span><span class="s1">'raw'</span><span class="p">][:</span><span class="n">rom</span><span class="p">[</span><span class="s1">'data_off'</span><span class="p">]]</span> <span class="o">+</span> <span class="n">fixed</span>
+<span class="nb">open</span><span class="p">(</span><span class="s1">'fixed.nte'</span><span class="p">,</span> <span class="s1">'wb'</span><span class="p">)</span><span class="o">.</span><span class="n">write</span><span class="p">(</span><span class="n">out</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="s1">'[+] header sha256   :'</span><span class="p">,</span> <span class="n">rom</span><span class="p">[</span><span class="s1">'sha'</span><span class="p">]</span><span class="o">.</span><span class="n">hex</span><span class="p">())</span>
+<span class="nb">print</span><span class="p">(</span><span class="s1">'[+] broken data sha :'</span><span class="p">,</span> <span class="n">hashlib</span><span class="o">.</span><span class="n">sha256</span><span class="p">(</span><span class="n">rom</span><span class="p">[</span><span class="s1">'data'</span><span class="p">])</span><span class="o">.</span><span class="n">hexdigest</span><span class="p">())</span>
+<span class="nb">print</span><span class="p">(</span><span class="s1">'[+] fixed  data sha :'</span><span class="p">,</span> <span class="n">hashlib</span><span class="o">.</span><span class="n">sha256</span><span class="p">(</span><span class="n">fixed</span><span class="p">)</span><span class="o">.</span><span class="n">hexdigest</span><span class="p">())</span>
+<span class="nb">print</span><span class="p">(</span><span class="s1">'[+] MATCH'</span> <span class="k">if</span> <span class="n">hashlib</span><span class="o">.</span><span class="n">sha256</span><span class="p">(</span><span class="n">fixed</span><span class="p">)</span><span class="o">.</span><span class="n">digest</span><span class="p">()</span> <span class="o">==</span> <span class="n">rom</span><span class="p">[</span><span class="s1">'sha'</span><span class="p">]</span> <span class="k">else</span> <span class="s1">'[-] mismatch'</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s1">'[+] bytes repaired  : </span><span class="si">{</span><span class="nb">sum</span><span class="p">(</span><span class="mi">1</span><span class="w"> </span><span class="k">for</span><span class="w"> </span><span class="n">m</span><span class="w"> </span><span class="ow">in</span><span class="w"> </span><span class="n">masks</span><span class="w"> </span><span class="k">if</span><span class="w"> </span><span class="n">m</span><span class="p">)</span><span class="si">}</span><span class="s1"> / </span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="n">masks</span><span class="p">)</span><span class="si">}</span><span class="s1">  -&gt; wrote fixed.nte'</span><span class="p">)</span>
+</code></pre></div>
+
+<h3 id="ftime-c" id="ftimec">ftime.c<a class="anchor" href="#ftime-c" aria-label="Link to this section">#</a></h3>
+<p><em>time() hook</em></p>
+<div class="hl"><pre><span></span><code><span class="c1">// LD_PRELOAD: pin time() to $FT so the vm's encryption key is reproducible</span>
+<span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;time.h&gt;</span>
+<span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;stdlib.h&gt;</span>
+<span class="kt">time_t</span><span class="w"> </span><span class="nf">time</span><span class="p">(</span><span class="kt">time_t</span><span class="o">*</span><span class="n">t</span><span class="p">){</span><span class="w"> </span><span class="kt">time_t</span><span class="w"> </span><span class="n">v</span><span class="o">=</span><span class="n">strtoll</span><span class="p">(</span><span class="n">getenv</span><span class="p">(</span><span class="s">"FT"</span><span class="p">),</span><span class="mi">0</span><span class="p">,</span><span class="mi">0</span><span class="p">);</span><span class="w"> </span><span class="k">if</span><span class="p">(</span><span class="n">t</span><span class="p">)</span><span class="o">*</span><span class="n">t</span><span class="o">=</span><span class="n">v</span><span class="p">;</span><span class="w"> </span><span class="k">return</span><span class="w"> </span><span class="n">v</span><span class="p">;</span><span class="w"> </span><span class="p">}</span>
+</code></pre></div>
+
+<h3 id="fsrv-c" id="fsrvc">fsrv.c<a class="anchor" href="#fsrv-c" aria-label="Link to this section">#</a></h3>
+<p><em>Stage 4: LD_PRELOAD fork-server for the time() scan</em></p>
+<div class="hl"><pre><span></span><code><span class="c1">// Stage 4 helper - LD_PRELOAD fork-server for the time() scan.</span>
+<span class="c1">// The constructor runs *before* vm's main(): it forks one child per candidate timestamp,</span>
+<span class="c1">// each child returns into vm's normal main() with time() hooked, encrypts flag.txt='nite{'</span>
+<span class="c1">// and writes encflag; the parent checks f(encflag[i]) against the 5 recovered masks.</span>
+<span class="cp">#define _GNU_SOURCE</span>
+<span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;time.h&gt;</span>
+<span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;stdlib.h&gt;</span>
+<span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;stdio.h&gt;</span>
+<span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;unistd.h&gt;</span>
+<span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;sys/wait.h&gt;</span>
+<span class="k">static</span><span class="w"> </span><span class="kt">long</span><span class="w"> </span><span class="kt">long</span><span class="w"> </span><span class="n">FT</span><span class="p">;</span>
+<span class="kt">time_t</span><span class="w"> </span><span class="nf">time</span><span class="p">(</span><span class="kt">time_t</span><span class="o">*</span><span class="n">t</span><span class="p">){</span><span class="w"> </span><span class="k">if</span><span class="p">(</span><span class="n">t</span><span class="p">)</span><span class="o">*</span><span class="n">t</span><span class="o">=</span><span class="n">FT</span><span class="p">;</span><span class="w"> </span><span class="k">return</span><span class="w"> </span><span class="n">FT</span><span class="p">;</span><span class="w"> </span><span class="p">}</span>
+<span class="k">static</span><span class="w"> </span><span class="kt">int</span><span class="w"> </span><span class="nf">f</span><span class="p">(</span><span class="kt">int</span><span class="w"> </span><span class="n">x</span><span class="p">){</span><span class="k">return</span><span class="w"> </span><span class="p">((</span><span class="mi">1</span><span class="o">&lt;&lt;</span><span class="p">((</span><span class="mi">2</span><span class="o">*</span><span class="n">x</span><span class="p">)</span><span class="o">&amp;</span><span class="mi">6</span><span class="p">))</span><span class="o">^</span><span class="p">(</span><span class="mi">1</span><span class="o">&lt;&lt;</span><span class="p">((</span><span class="n">x</span><span class="o">&gt;&gt;</span><span class="mi">2</span><span class="p">)</span><span class="o">&amp;</span><span class="mi">7</span><span class="p">))</span><span class="o">^</span><span class="p">(</span><span class="mi">1</span><span class="o">&lt;&lt;</span><span class="p">(</span><span class="n">x</span><span class="o">&gt;&gt;</span><span class="mi">5</span><span class="p">)))</span><span class="o">&amp;</span><span class="mh">0xff</span><span class="p">;}</span>
+<span class="k">static</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="kt">int</span><span class="w"> </span><span class="n">M</span><span class="p">[</span><span class="mi">5</span><span class="p">]</span><span class="o">=</span><span class="p">{</span><span class="mi">2</span><span class="p">,</span><span class="mi">16</span><span class="p">,</span><span class="mi">100</span><span class="p">,</span><span class="mi">112</span><span class="p">,</span><span class="mi">128</span><span class="p">};</span><span class="w">           </span><span class="c1">// masks of "nite{"</span>
+<span class="n">__attribute__</span><span class="p">((</span><span class="n">constructor</span><span class="p">))</span><span class="w"> </span><span class="k">static</span><span class="w"> </span><span class="kt">void</span><span class="w"> </span><span class="n">srv</span><span class="p">(</span><span class="kt">void</span><span class="p">){</span>
+<span class="w">  </span><span class="kt">char</span><span class="o">*</span><span class="n">lo</span><span class="o">=</span><span class="n">getenv</span><span class="p">(</span><span class="s">"LO"</span><span class="p">);</span><span class="w"> </span><span class="k">if</span><span class="p">(</span><span class="o">!</span><span class="n">lo</span><span class="p">)</span><span class="w"> </span><span class="k">return</span><span class="p">;</span>
+<span class="w">  </span><span class="kt">long</span><span class="w"> </span><span class="kt">long</span><span class="w"> </span><span class="n">L</span><span class="o">=</span><span class="n">atoll</span><span class="p">(</span><span class="n">lo</span><span class="p">),</span><span class="n">H</span><span class="o">=</span><span class="n">atoll</span><span class="p">(</span><span class="n">getenv</span><span class="p">(</span><span class="s">"HI"</span><span class="p">)),</span><span class="n">S</span><span class="o">=</span><span class="n">atoll</span><span class="p">(</span><span class="n">getenv</span><span class="p">(</span><span class="s">"STEP"</span><span class="p">)),</span><span class="n">O</span><span class="o">=</span><span class="n">atoll</span><span class="p">(</span><span class="n">getenv</span><span class="p">(</span><span class="s">"OFF"</span><span class="p">));</span>
+<span class="w">  </span><span class="k">for</span><span class="p">(</span><span class="kt">long</span><span class="w"> </span><span class="kt">long</span><span class="w"> </span><span class="n">t</span><span class="o">=</span><span class="n">L</span><span class="o">+</span><span class="n">O</span><span class="p">;</span><span class="n">t</span><span class="o">&lt;</span><span class="n">H</span><span class="p">;</span><span class="n">t</span><span class="o">+=</span><span class="n">S</span><span class="p">){</span>
+<span class="w">    </span><span class="kt">pid_t</span><span class="w"> </span><span class="n">p</span><span class="o">=</span><span class="n">fork</span><span class="p">();</span>
+<span class="w">    </span><span class="k">if</span><span class="p">(</span><span class="n">p</span><span class="o">==</span><span class="mi">0</span><span class="p">){</span><span class="n">FT</span><span class="o">=</span><span class="n">t</span><span class="p">;</span><span class="w"> </span><span class="n">unsetenv</span><span class="p">(</span><span class="s">"LO"</span><span class="p">);</span><span class="w"> </span><span class="k">return</span><span class="p">;}</span><span class="w">       </span><span class="c1">// child: run the real vm with time()=t</span>
+<span class="w">    </span><span class="kt">int</span><span class="w"> </span><span class="n">st</span><span class="p">;</span><span class="w"> </span><span class="n">waitpid</span><span class="p">(</span><span class="n">p</span><span class="p">,</span><span class="o">&amp;</span><span class="n">st</span><span class="p">,</span><span class="mi">0</span><span class="p">);</span>
+<span class="w">    </span><span class="kt">FILE</span><span class="o">*</span><span class="n">fp</span><span class="o">=</span><span class="n">fopen</span><span class="p">(</span><span class="s">"encflag"</span><span class="p">,</span><span class="s">"rb"</span><span class="p">);</span><span class="w"> </span><span class="kt">unsigned</span><span class="w"> </span><span class="kt">char</span><span class="w"> </span><span class="n">e</span><span class="p">[</span><span class="mi">64</span><span class="p">];</span><span class="w"> </span><span class="kt">int</span><span class="w"> </span><span class="n">n</span><span class="o">=</span><span class="n">fp</span><span class="o">?</span><span class="n">fread</span><span class="p">(</span><span class="n">e</span><span class="p">,</span><span class="mi">1</span><span class="p">,</span><span class="mi">64</span><span class="p">,</span><span class="n">fp</span><span class="p">)</span><span class="o">:</span><span class="mi">0</span><span class="p">;</span><span class="w"> </span><span class="k">if</span><span class="p">(</span><span class="n">fp</span><span class="p">)</span><span class="n">fclose</span><span class="p">(</span><span class="n">fp</span><span class="p">);</span>
+<span class="w">    </span><span class="k">if</span><span class="p">(</span><span class="n">n</span><span class="o">&gt;=</span><span class="mi">5</span><span class="p">){</span><span class="kt">int</span><span class="w"> </span><span class="n">ok</span><span class="o">=</span><span class="mi">1</span><span class="p">;</span><span class="w"> </span><span class="k">for</span><span class="p">(</span><span class="kt">int</span><span class="w"> </span><span class="n">i</span><span class="o">=</span><span class="mi">0</span><span class="p">;</span><span class="n">i</span><span class="o">&lt;</span><span class="mi">5</span><span class="p">;</span><span class="n">i</span><span class="o">++</span><span class="p">)</span><span class="w"> </span><span class="k">if</span><span class="p">(</span><span class="n">f</span><span class="p">(</span><span class="n">e</span><span class="p">[</span><span class="n">i</span><span class="p">])</span><span class="o">!=</span><span class="n">M</span><span class="p">[</span><span class="n">i</span><span class="p">]){</span><span class="n">ok</span><span class="o">=</span><span class="mi">0</span><span class="p">;</span><span class="k">break</span><span class="p">;}</span>
+<span class="w">      </span><span class="k">if</span><span class="p">(</span><span class="n">ok</span><span class="p">){</span><span class="n">printf</span><span class="p">(</span><span class="s">"[HIT] time() = %lld</span><span class="se">\n</span><span class="s">"</span><span class="p">,</span><span class="n">t</span><span class="p">);</span><span class="n">fflush</span><span class="p">(</span><span class="n">stdout</span><span class="p">);}}</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="w">  </span><span class="n">_exit</span><span class="p">(</span><span class="mi">0</span><span class="p">);</span>
+<span class="p">}</span>
+</code></pre></div>
+
+<h3 id="stage4-timescan-sh" id="stage4_timescansh">stage4_timescan.sh<a class="anchor" href="#stage4-timescan-sh" aria-label="Link to this section">#</a></h3>
+<p><em>Stage 4 driver</em></p>
+<div class="hl"><pre><span></span><code><span class="ch">#!/bin/bash</span>
+<span class="c1"># Stage 4 - find the timestamp the author's vm run used (8 parallel fork-server workers)</span>
+<span class="c1"># usage: ./stage4_timescan.sh LO HI</span>
+<span class="nv">B</span><span class="o">=</span><span class="k">$(</span><span class="nb">cd</span><span class="w"> </span><span class="s2">"</span><span class="k">$(</span>dirname<span class="w"> </span><span class="s2">"</span><span class="nv">$0</span><span class="s2">"</span><span class="k">)</span><span class="s2">"</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">pwd</span><span class="k">)</span><span class="p">;</span><span class="w"> </span><span class="nv">LO</span><span class="o">=</span><span class="nv">$1</span><span class="p">;</span><span class="w"> </span><span class="nv">HI</span><span class="o">=</span><span class="nv">$2</span><span class="p">;</span><span class="w"> </span><span class="nv">W</span><span class="o">=</span><span class="m">8</span>
+<span class="nb">echo</span><span class="w"> </span><span class="s2">"[*] scanning time() in [</span><span class="nv">$LO</span><span class="s2">, </span><span class="nv">$HI</span><span class="s2">)  (</span><span class="k">$((</span><span class="nv">HI</span><span class="o">-</span><span class="nv">LO</span><span class="k">))</span><span class="s2"> candidates, </span><span class="nv">$W</span><span class="s2"> workers)"</span>
+<span class="k">for</span><span class="w"> </span>w<span class="w"> </span><span class="k">in</span><span class="w"> </span><span class="k">$(</span>seq<span class="w"> </span><span class="m">0</span><span class="w"> </span><span class="k">$((</span><span class="nv">W</span><span class="o">-</span><span class="m">1</span><span class="k">)))</span><span class="p">;</span><span class="w"> </span><span class="k">do</span>
+<span class="w">  </span><span class="nv">d</span><span class="o">=</span><span class="k">$(</span>mktemp<span class="w"> </span>-d<span class="k">)</span><span class="p">;</span><span class="w"> </span>cp<span class="w"> </span><span class="s2">"</span><span class="nv">$B</span><span class="s2">/fixed.nte"</span><span class="w"> </span><span class="s2">"</span><span class="nv">$d</span><span class="s2">/"</span><span class="p">;</span><span class="w"> </span><span class="nb">printf</span><span class="w"> </span><span class="s1">'nite{'</span><span class="w"> </span>&gt;<span class="w"> </span><span class="s2">"</span><span class="nv">$d</span><span class="s2">/flag.txt"</span>
+<span class="w">  </span><span class="o">(</span><span class="nb">cd</span><span class="w"> </span><span class="s2">"</span><span class="nv">$d</span><span class="s2">"</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nv">LO</span><span class="o">=</span><span class="nv">$LO</span><span class="w"> </span><span class="nv">HI</span><span class="o">=</span><span class="nv">$HI</span><span class="w"> </span><span class="nv">STEP</span><span class="o">=</span><span class="nv">$W</span><span class="w"> </span><span class="nv">OFF</span><span class="o">=</span><span class="nv">$w</span><span class="w"> </span><span class="nv">LD_PRELOAD</span><span class="o">=</span><span class="nv">$B</span>/fsrv.so<span class="w"> </span><span class="nv">LD_LIBRARY_PATH</span><span class="o">=</span><span class="nv">$B</span><span class="w"> </span><span class="s2">"</span><span class="nv">$B</span><span class="s2">/vm"</span><span class="w"> </span>fixed.nte<span class="o">)</span><span class="w"> </span><span class="p">&amp;</span>
+<span class="k">done</span><span class="p">;</span><span class="w"> </span>wait<span class="p">;</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span><span class="s2">"[*] scan complete"</span>
+</code></pre></div>
+
+<h3 id="stage5-flag-py" id="stage5_flagpy">stage5_flag.py<a class="anchor" href="#stage5-flag-py" aria-label="Link to this section">#</a></h3>
+<p><em>Stage 5: vm-as-oracle DFS + SHA-256</em></p>
+<div class="hl"><pre><span></span><code><span class="ch">#!/usr/bin/env python3</span>
+<span class="sd">"""Stage 5 - the vm is a chained byte cipher: enc[i] depends on flag[0..i] (+ time key).</span>
+<span class="sd">Use the real vm as an oracle, extend the flag one byte at a time, keep every byte whose</span>
+<span class="sd">ciphertext maps to the recovered mask f(enc[i]) == mask[i], then let SHA-256 pick the winner."""</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">os</span><span class="o">,</span><span class="w"> </span><span class="nn">subprocess</span><span class="o">,</span><span class="w"> </span><span class="nn">hashlib</span><span class="o">,</span><span class="w"> </span><span class="nn">sys</span><span class="o">,</span><span class="w"> </span><span class="nn">tempfile</span><span class="o">,</span><span class="w"> </span><span class="nn">shutil</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">common</span><span class="w"> </span><span class="kn">import</span> <span class="n">f</span>
+<span class="n">B</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">dirname</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">abspath</span><span class="p">(</span><span class="vm">__file__</span><span class="p">))</span>
+<span class="n">T</span> <span class="o">=</span> <span class="n">sys</span><span class="o">.</span><span class="n">argv</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span>
+<span class="n">MASKS</span> <span class="o">=</span> <span class="p">[</span><span class="nb">int</span><span class="p">(</span><span class="n">x</span><span class="p">)</span> <span class="k">for</span> <span class="n">x</span> <span class="ow">in</span> <span class="n">sys</span><span class="o">.</span><span class="n">argv</span><span class="p">[</span><span class="mi">2</span><span class="p">]</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="s1">','</span><span class="p">)]</span>
+<span class="n">TARGET</span> <span class="o">=</span> <span class="nb">open</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">B</span><span class="p">,</span> <span class="s1">'flag.sha256'</span><span class="p">))</span><span class="o">.</span><span class="n">read</span><span class="p">()</span><span class="o">.</span><span class="n">split</span><span class="p">()[</span><span class="mi">0</span><span class="p">]</span>
+<span class="n">W</span> <span class="o">=</span> <span class="n">tempfile</span><span class="o">.</span><span class="n">mkdtemp</span><span class="p">();</span> <span class="n">shutil</span><span class="o">.</span><span class="n">copy</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">B</span><span class="p">,</span> <span class="s1">'fixed.nte'</span><span class="p">),</span> <span class="n">W</span><span class="p">)</span>
+<span class="n">ENV</span> <span class="o">=</span> <span class="nb">dict</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="p">,</span> <span class="n">LD_PRELOAD</span><span class="o">=</span><span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">B</span><span class="p">,</span> <span class="s1">'ftime.so'</span><span class="p">),</span> <span class="n">LD_LIBRARY_PATH</span><span class="o">=</span><span class="n">B</span><span class="p">,</span> <span class="n">FT</span><span class="o">=</span><span class="n">T</span><span class="p">)</span>
+<span class="n">CS</span> <span class="o">=</span> <span class="s1">'0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz!@#$%^&amp;*-+?.'</span>
+<span class="n">calls</span> <span class="o">=</span> <span class="mi">0</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">enc</span><span class="p">(</span><span class="n">s</span><span class="p">):</span>
+    <span class="k">global</span> <span class="n">calls</span><span class="p">;</span> <span class="n">calls</span> <span class="o">+=</span> <span class="mi">1</span>
+    <span class="nb">open</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">W</span><span class="p">,</span> <span class="s1">'flag.txt'</span><span class="p">),</span> <span class="s1">'w'</span><span class="p">)</span><span class="o">.</span><span class="n">write</span><span class="p">(</span><span class="n">s</span><span class="p">)</span>
+    <span class="n">subprocess</span><span class="o">.</span><span class="n">run</span><span class="p">([</span><span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">B</span><span class="p">,</span> <span class="s1">'vm'</span><span class="p">),</span> <span class="s1">'fixed.nte'</span><span class="p">],</span> <span class="n">cwd</span><span class="o">=</span><span class="n">W</span><span class="p">,</span> <span class="n">env</span><span class="o">=</span><span class="n">ENV</span><span class="p">,</span> <span class="n">stdin</span><span class="o">=</span><span class="n">subprocess</span><span class="o">.</span><span class="n">DEVNULL</span><span class="p">)</span>
+    <span class="k">return</span> <span class="nb">open</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">W</span><span class="p">,</span> <span class="s1">'encflag'</span><span class="p">),</span> <span class="s1">'rb'</span><span class="p">)</span><span class="o">.</span><span class="n">read</span><span class="p">()</span>
+<span class="n">cands</span> <span class="o">=</span> <span class="p">[]</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">dfs</span><span class="p">(</span><span class="n">p</span><span class="p">):</span>
+    <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">p</span><span class="p">)</span> <span class="o">==</span> <span class="nb">len</span><span class="p">(</span><span class="n">MASKS</span><span class="p">)</span> <span class="o">-</span> <span class="mi">1</span><span class="p">:</span>
+        <span class="n">s</span> <span class="o">=</span> <span class="n">p</span> <span class="o">+</span> <span class="s1">'}'</span>
+        <span class="k">if</span> <span class="n">f</span><span class="p">(</span><span class="n">enc</span><span class="p">(</span><span class="n">s</span><span class="p">)[</span><span class="o">-</span><span class="mi">1</span><span class="p">])</span> <span class="o">==</span> <span class="n">MASKS</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]:</span> <span class="n">cands</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">s</span><span class="p">)</span>
+        <span class="k">return</span>
+    <span class="k">for</span> <span class="n">c</span> <span class="ow">in</span> <span class="n">CS</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">f</span><span class="p">(</span><span class="n">enc</span><span class="p">(</span><span class="n">p</span> <span class="o">+</span> <span class="n">c</span><span class="p">)[</span><span class="nb">len</span><span class="p">(</span><span class="n">p</span><span class="p">)])</span> <span class="o">==</span> <span class="n">MASKS</span><span class="p">[</span><span class="nb">len</span><span class="p">(</span><span class="n">p</span><span class="p">)]:</span> <span class="n">dfs</span><span class="p">(</span><span class="n">p</span> <span class="o">+</span> <span class="n">c</span><span class="p">)</span>
+<span class="n">dfs</span><span class="p">(</span><span class="s1">'nite{'</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s1">'[+] </span><span class="si">{</span><span class="n">calls</span><span class="si">}</span><span class="s1"> oracle calls, </span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="n">cands</span><span class="p">)</span><span class="si">}</span><span class="s1"> mask-consistent candidates'</span><span class="p">)</span>
+<span class="k">for</span> <span class="n">s</span> <span class="ow">in</span> <span class="n">cands</span><span class="p">:</span>
+    <span class="k">if</span> <span class="n">hashlib</span><span class="o">.</span><span class="n">sha256</span><span class="p">(</span><span class="n">s</span><span class="o">.</span><span class="n">encode</span><span class="p">())</span><span class="o">.</span><span class="n">hexdigest</span><span class="p">()</span> <span class="o">==</span> <span class="n">TARGET</span><span class="p">:</span>
+        <span class="nb">print</span><span class="p">(</span><span class="s1">'[+] sha256 match  :'</span><span class="p">,</span> <span class="n">TARGET</span><span class="p">)</span>
+        <span class="nb">print</span><span class="p">(</span><span class="s1">'[+] FLAG          :'</span><span class="p">,</span> <span class="n">s</span><span class="p">)</span>
+        <span class="nb">open</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">B</span><span class="p">,</span> <span class="s1">'flag.txt'</span><span class="p">),</span> <span class="s1">'w'</span><span class="p">)</span><span class="o">.</span><span class="n">write</span><span class="p">(</span><span class="n">s</span><span class="p">)</span>
+        <span class="nb">open</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">B</span><span class="p">,</span> <span class="s1">'encflag'</span><span class="p">),</span> <span class="s1">'wb'</span><span class="p">)</span><span class="o">.</span><span class="n">write</span><span class="p">(</span><span class="n">enc</span><span class="p">(</span><span class="n">s</span><span class="p">))</span>
+        <span class="k">break</span>
+</code></pre></div>
+<footer><span>Broken Rom — niteCTF 2026 · write-up by R0W8L (Romil Patel), team KernelKittens</span><a href="https://romilp619.github.io/">romilp619.github.io</a></footer>
+</main>
+</div>
+</body>
+</html>
